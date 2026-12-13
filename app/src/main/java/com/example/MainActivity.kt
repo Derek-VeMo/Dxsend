@@ -1,0 +1,381 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmarks
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Lan
+import androidx.compose.material.icons.outlined.Bookmarks
+import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.Lan
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination.Companion.hierarchy
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.example.model.MediaKind
+import com.example.ui.browser.RemoteBrowserScreen
+import com.example.ui.browser.RemoteBrowserViewModel
+import com.example.ui.connect.ConnectScreen
+import com.example.ui.connect.ConnectViewModel
+import com.example.ui.host.HostScreen
+import com.example.ui.host.HostViewModel
+import com.example.ui.player.VideoPlayerScreen
+import com.example.ui.saved.SavedServersScreen
+import com.example.ui.theme.CharcoalAbysmal
+import com.example.ui.theme.ElectricBlue
+import com.example.ui.theme.GraphiteElevated
+import com.example.ui.theme.NubeLocalTheme
+import com.example.ui.theme.OnAccentInk
+import com.example.ui.theme.TextSecondary
+import com.example.update.UpdateAvailableDialog
+import com.example.update.UpdateViewModel
+
+private object Routes {
+    const val HOST = "host"
+    const val CONNECT = "connect"
+    const val SAVED = "saved"
+    const val BROWSER = "browser"
+    const val PLAYER = "player"
+}
+
+private data class TopTabItem(
+    val route: String,
+    val labelRes: Int,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String
+)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            NubeLocalTheme {
+                NubeLocalApp()
+            }
+        }
+    }
+}
+
+@Composable
+fun NubeLocalApp() {
+    val navController = rememberNavController()
+    val hostViewModel: HostViewModel = viewModel()
+    val connectViewModel: ConnectViewModel = viewModel()
+    val browserViewModel: RemoteBrowserViewModel = viewModel()
+    val updateViewModel: UpdateViewModel = viewModel()
+
+    val hostUiState by hostViewModel.uiState.collectAsStateWithLifecycle()
+    val connectFormState by connectViewModel.formState.collectAsStateWithLifecycle()
+    val savedServers by connectViewModel.savedServers.collectAsStateWithLifecycle()
+    val browserUiState by browserViewModel.uiState.collectAsStateWithLifecycle()
+    val updateUiState by updateViewModel.uiState.collectAsStateWithLifecycle()
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                updateViewModel.onAppResumed()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    var activeVideoTitle by remember { mutableStateOf("") }
+    var activeVideoUrl by remember { mutableStateOf("") }
+
+    val topTabs = remember {
+        listOf(
+            TopTabItem(
+                route = Routes.HOST,
+                labelRes = R.string.nav_server,
+                selectedIcon = Icons.Filled.CloudUpload,
+                unselectedIcon = Icons.Outlined.CloudUpload,
+                testTag = "nav_tab_server"
+            ),
+            TopTabItem(
+                route = Routes.CONNECT,
+                labelRes = R.string.nav_connect,
+                selectedIcon = Icons.Filled.Lan,
+                unselectedIcon = Icons.Outlined.Lan,
+                testTag = "nav_tab_connect"
+            ),
+            TopTabItem(
+                route = Routes.SAVED,
+                labelRes = R.string.nav_saved,
+                selectedIcon = Icons.Filled.Bookmarks,
+                unselectedIcon = Icons.Outlined.Bookmarks,
+                testTag = "nav_tab_saved"
+            )
+        )
+    }
+
+    val navBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentDestination = navBackStackEntry?.destination
+    val showTopLevelNav = currentDestination?.route in setOf(Routes.HOST, Routes.CONNECT, Routes.SAVED)
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 600.dp
+
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = CharcoalAbysmal,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            bottomBar = {
+                if (showTopLevelNav && !useRail) {
+                    NavigationBar(
+                        containerColor = GraphiteElevated,
+                        tonalElevation = 0.dp
+                    ) {
+                        topTabs.forEach { tab ->
+                            val selected = currentDestination?.hierarchy?.any { it.route == tab.route } == true
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = {
+                                    navController.navigate(tab.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = stringResource(tab.labelRes)
+                                    )
+                                },
+                                label = { Text(stringResource(tab.labelRes)) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = OnAccentInk,
+                                    selectedTextColor = ElectricBlue,
+                                    indicatorColor = Color.White,
+                                    unselectedIconColor = TextSecondary,
+                                    unselectedTextColor = TextSecondary
+                                ),
+                                modifier = Modifier.testTag(tab.testTag)
+                            )
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (showTopLevelNav && useRail) {
+                    NavigationRail(
+                        containerColor = GraphiteElevated
+                    ) {
+                        topTabs.forEach { tab ->
+                            val selected = currentDestination?.hierarchy?.any { it.route == tab.route } == true
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = {
+                                    navController.navigate(tab.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = stringResource(tab.labelRes)
+                                    )
+                                },
+                                label = { Text(stringResource(tab.labelRes)) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = OnAccentInk,
+                                    selectedTextColor = ElectricBlue,
+                                    indicatorColor = Color.White,
+                                    unselectedIconColor = TextSecondary,
+                                    unselectedTextColor = TextSecondary
+                                ),
+                                modifier = Modifier.testTag(tab.testTag)
+                            )
+                        }
+                    }
+                }
+
+                NavHost(
+                    navController = navController,
+                    startDestination = Routes.HOST,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    composable(Routes.HOST) {
+                        HostScreen(
+                            uiState = hostUiState,
+                            updateState = updateUiState,
+                            onToggleServer = hostViewModel::toggleServer,
+                            onRefreshIps = hostViewModel::refreshIps,
+                            onFolderPicked = hostViewModel::onFolderPicked,
+                            onRemoveFolder = hostViewModel::removeFolder,
+                            onUpdateConfig = hostViewModel::updateConfig,
+                            onRegeneratePassword = hostViewModel::regeneratePassword,
+                            onSaveGithubRepo = updateViewModel::saveGithubRepo,
+                            onCheckForUpdate = { updateViewModel.checkUpdates(manual = true) },
+                            modifier = Modifier.statusBarsPadding()
+                        )
+                    }
+
+                    composable(Routes.CONNECT) {
+                        ConnectScreen(
+                            formState = connectFormState,
+                            onHostChange = connectViewModel::updateHost,
+                            onPortChange = connectViewModel::updatePort,
+                            onUsernameChange = connectViewModel::updateUsername,
+                            onPasswordChange = connectViewModel::updatePassword,
+                            onAnonymousChange = connectViewModel::updateAnonymous,
+                            onServerNameChange = connectViewModel::updateServerName,
+                            onModeChange = connectViewModel::updateMode,
+                            onEncodingChange = connectViewModel::updateEncoding,
+                            onScanClick = connectViewModel::scanNetwork,
+                            onSelectDiscovered = connectViewModel::applyDiscoveredServer,
+                            onCancelClick = connectViewModel::clearForm,
+                            onConnectClick = {
+                                connectViewModel.connectWithForm { profile ->
+                                    browserViewModel.openServer(profile)
+                                    navController.navigate(Routes.BROWSER)
+                                }
+                            },
+                            modifier = Modifier.statusBarsPadding()
+                        )
+                    }
+
+                    composable(Routes.SAVED) {
+                        SavedServersScreen(
+                            servers = savedServers,
+                            isConnecting = connectFormState.isConnecting,
+                            onConnectClick = { profile ->
+                                connectViewModel.connectProfile(profile) { connected ->
+                                    browserViewModel.openServer(connected)
+                                    navController.navigate(Routes.BROWSER)
+                                }
+                            },
+                            onEditClick = { profile ->
+                                connectViewModel.applySavedProfile(profile)
+                                navController.navigate(Routes.CONNECT) {
+                                    popUpTo(navController.graph.findStartDestination().id) {
+                                        saveState = true
+                                    }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            onDeleteClick = connectViewModel::deleteSavedServer,
+                            modifier = Modifier.statusBarsPadding()
+                        )
+                    }
+
+                    composable(Routes.BROWSER) {
+                        val filtered = remember(
+                            browserUiState.entries,
+                            browserUiState.filter,
+                            browserUiState.searchQuery
+                        ) {
+                            browserViewModel.filteredEntries()
+                        }
+                        RemoteBrowserScreen(
+                            uiState = browserUiState,
+                            filteredEntries = filtered,
+                            onBackPressed = { navController.popBackStack() },
+                            onNavigateUp = browserViewModel::navigateUp,
+                            onRefresh = browserViewModel::refresh,
+                            onFilterChange = browserViewModel::setFilter,
+                            onSearchChange = browserViewModel::setSearchQuery,
+                            onEntryClick = { entry ->
+                                when {
+                                    entry.isDirectory -> browserViewModel.navigateToFolder(entry.fullPath)
+                                    entry.mediaType == MediaKind.VIDEO || entry.mediaType == MediaKind.AUDIO -> {
+                                        val url = browserViewModel.buildStreamUrl(entry)
+                                        if (url != null) {
+                                            activeVideoTitle = entry.name
+                                            activeVideoUrl = url
+                                            navController.navigate(Routes.PLAYER)
+                                        }
+                                    }
+                                    entry.mediaType == MediaKind.IMAGE -> {
+                                        browserViewModel.openImagePreview(entry)
+                                    }
+                                    else -> {
+                                        // Stream/open other media via ExoPlayer if audio/video container, or show image if previewable
+                                        val url = browserViewModel.buildStreamUrl(entry)
+                                        if (url != null) {
+                                            activeVideoTitle = entry.name
+                                            activeVideoUrl = url
+                                            navController.navigate(Routes.PLAYER)
+                                        }
+                                    }
+                                }
+                            },
+                            onCloseImagePreview = browserViewModel::closeImagePreview
+                        )
+                    }
+
+                    composable(Routes.PLAYER) {
+                        VideoPlayerScreen(
+                            title = activeVideoTitle,
+                            streamUrl = activeVideoUrl,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                }
+            }
+        }
+
+        if (updateUiState.showUpdateDialog && updateUiState.availableUpdate != null) {
+            UpdateAvailableDialog(
+                state = updateUiState,
+                onDownloadAndInstall = updateViewModel::startDownloadAndInstall,
+                onOpenPermissionSettings = updateViewModel::openInstallPermissionSettings,
+                onDismiss = updateViewModel::dismissDialog
+            )
+        }
+    }
+}

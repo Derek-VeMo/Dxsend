@@ -1,0 +1,76 @@
+<resources>
+    <string name="app_name">NubeLocal</string>
+
+    <!-- Navegación -->
+    <string name="nav_server">Servidor</string>
+    <string name="nav_connect">Redes</string>
+    <string name="nav_saved">Guardados</string>
+
+    <!-- Pantalla Servidor Host -->
+    <string name="host_title">Servidor Local</string>
+    <string name="host_subtitle">Comparte carpetas en tu Hotspot o Wi-Fi sin internet</string>
+    <string name="host_status_active">SERVIDOR ACTIVO</string>
+    <string name="host_status_stopped">SERVIDOR DETENIDO</string>
+    <string name="host_status_starting">INICIANDO…</string>
+    <string name="host_start_server">Iniciar servidor</string>
+    <string name="host_stop_server">Detener servidor</string>
+    <string name="host_hotspot_hint">Activa el Hotspot (Zona Wi-Fi) de tu móvil para que otros dispositivos se conecten sin usar datos.</string>
+    <string name="host_open_hotspot_settings">Ajustes de Red / Hotspot</string>
+    <string name="host_credentials_title">Datos para conectar (FTP)</string>
+    <string name="host_credentials_desc">Introduce estos datos en NubeLocal o en cualquier app FTP externa:</string>
+    <string name="host_web_streaming_title">Acceso Web y Streaming HTTP</string>
+    <string name="host_shared_folders_title">Carpetas compartidas</string>
+    <string name="host_add_folder">Añadir carpeta</string>
+    <string name="host_empty_folders">Aún no compartes ninguna carpeta. Pulsa "Añadir carpeta" para elegir dónde están tus vídeos o archivos.</string>
+    <string name="host_config_title">Configuración del servidor</string>
+    <string name="host_show_qr">Ver código QR</string>
+    <string name="host_copy_all">Copiar resumen</string>
+    <string name="host_copied_toast">Copiado al portapapeles</string>
+
+    <!-- Campos compartidos (coinciden con captura FTP) -->
+    <string name="field_server">Servidor (IP)</string>
+    <string name="field_port">Puerto</string>
+    <string name="field_username">Usuario</string>
+    <string name="field_password">Contraseña</string>
+    <string name="field_anonymous">Conectar anónimamente</string>
+    <string name="field_server_name">Nombre del servidor (opcional)</string>
+    <string name="field_mode">Modo</string>
+    <string name="mode_active">Activo</string>
+    <string name="mode_passive">Pasivo</string>
+    <string name="field_encoding">Codificación</string>
+
+    <!-- Pantalla Redes / Conectar -->
+    <string name="connect_title">Redes</string>
+    <string name="connect_new_ftp_server">Nuevo servidor FTP</string>
+    <string name="connect_scan">Escanear</string>
+    <string name="connect_scanning">Escaneando…</string>
+    <string name="connect_cancel">Cancelar</string>
+    <string name="connect_action">Conectar</string>
+    <string name="connect_discovered_title">Servidores detectados en red local</string>
+    <string name="connect_no_discovered">No se encontraron servidores automáticamente. Pulsa Escanear o introduce la IP manualmente.</string>
+
+    <!-- Guardados -->
+    <string name="saved_title">Servidores guardados</string>
+    <string name="saved_empty">Los servidores a los que te conectes aparecerán aquí para entrar con un toque.</string>
+
+    <!-- Explorador y Reproductor -->
+    <string name="browser_empty">Esta carpeta está vacía.</string>
+    <string name="browser_filter_all">Todos</string>
+    <string name="browser_filter_video">Vídeos</string>
+    <string name="browser_filter_image">Imágenes</string>
+    <string name="browser_filter_docs">Otros</string>
+    <string name="player_streaming_badge">Streaming directo (sin descargar)</string>
+    <string name="action_back">Volver</string>
+    <string name="action_copy">Copiar</string>
+    <string name="action_delete">Eliminar</string>
+    <string name="action_refresh">Actualizar</string>
+    <string name="action_close">Cerrar</string>
+
+    <!-- Actualizaciones desde GitHub -->
+    <string name="update_title">Actualización disponible</string>
+    <string name="update_download_and_install">Descargar y actualizar</string>
+    <string name="update_later">Más tarde</string>
+    <string name="update_card_title">Actualizaciones automáticas (GitHub)</string>
+    <string name="update_check_now">Buscar actualización</string>
+    <string name="update_repo_label">Repositorio GitHub (usuario/repositorio)</string>
+</resources>

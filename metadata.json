@@ -1,0 +1,6 @@
+{
+  "name": "NubeLocal FTP",
+  "description": "Servidor FTP y streaming HTTP en red local o hotspot para compartir carpetas y reproducir vídeos sin internet.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
