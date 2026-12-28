@@ -57,13 +57,48 @@ jobs:
             "$SDKMANAGER" "platform-tools" "platforms;android-36.1" "build-tools;36.0.0" || true
           fi
 
-      - name: Restore Debug Keystore
+      - name: Configure Persistent APK Signing
+        env:
+          RELEASE_KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ -f debug.keystore.base64 ] && tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore 2>/dev/null && [ -s debug.keystore ]; then
-            echo "Restored debug.keystore from debug.keystore.base64"
+          if [ -n "$RELEASE_KEYSTORE_B64" ] && [ -n "$RELEASE_STORE_PASSWORD" ] && [ -n "$RELEASE_KEY_PASSWORD" ]; then
+            printf "%s" "$RELEASE_KEYSTORE_B64" | tr -d '\r\n' | base64 -d > my-upload-key.jks
+            if [ ! -s my-upload-key.jks ]; then
+              echo "::error::KEYSTORE_BASE64 secret could not be decoded into a valid keystore."
+              exit 1
+            fi
+            keytool -list -keystore my-upload-key.jks -storepass "$RELEASE_STORE_PASSWORD" -alias upload >/dev/null
+            echo "BUILD_MODE=release" >> "$GITHUB_ENV"
+            echo "GRADLE_TASK=assembleRelease" >> "$GITHUB_ENV"
+            echo "APK_PATH=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_ENV"
+            echo "ARTIFACT_NAME=app-release" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PATH=${GITHUB_WORKSPACE}/my-upload-key.jks" >> "$GITHUB_ENV"
+            echo "Using persistent release signing keystore (alias: upload)"
           else
-            rm -f debug.keystore
-            keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            if [ -n "$DEBUG_KEYSTORE_B64" ]; then
+              printf "%s" "$DEBUG_KEYSTORE_B64" | tr -d '\r\n' | base64 -d > debug.keystore
+              echo "Restored debug.keystore from DEBUG_KEYSTORE_BASE64 secret"
+            elif [ -f debug.keystore.base64 ] && [ -s debug.keystore.base64 ]; then
+              tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
+              echo "Restored debug.keystore from repository debug.keystore.base64"
+            else
+              echo "::error::No persistent keystore found. Commit debug.keystore.base64 or set KEYSTORE_BASE64 / DEBUG_KEYSTORE_BASE64 secrets. Refusing to generate a random key that breaks app updates."
+              exit 1
+            fi
+
+            if [ ! -s debug.keystore ]; then
+              echo "::error::Restored debug.keystore is empty or corrupt."
+              exit 1
+            fi
+            keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null
+            echo "BUILD_MODE=debug" >> "$GITHUB_ENV"
+            echo "GRADLE_TASK=assembleDebug" >> "$GITHUB_ENV"
+            echo "APK_PATH=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
+            echo "ARTIFACT_NAME=app-debug" >> "$GITHUB_ENV"
+            echo "Using persistent debug signing keystore (alias: androiddebugkey)"
           fi
 
       - name: Compute Release Version
@@ -71,12 +106,12 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF_NAME}"
             VNAME="${TAG#v}"
-            VCODE=$((GITHUB_RUN_NUMBER + 1000))
           else
             TAG="v1.0.${GITHUB_RUN_NUMBER}"
             VNAME="1.0.${GITHUB_RUN_NUMBER}"
-            VCODE=$((GITHUB_RUN_NUMBER + 1))
           fi
+          # Always monotonically increasing across both branches and tags to prevent downgrade errors
+          VCODE=$((GITHUB_RUN_NUMBER + 1000))
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
           echo "APP_VERSION_NAME=$VNAME" >> "$GITHUB_ENV"
           echo "APP_VERSION_CODE=$VCODE" >> "$GITHUB_ENV"
@@ -93,9 +128,12 @@ jobs:
             echo "GRADLE_CMD=/tmp/gradle-9.3.1/bin/gradle" >> "$GITHUB_ENV"
           fi
 
-      - name: Build Debug APK
+      - name: Build Signed APK
+        env:
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          "$GRADLE_CMD" assembleDebug \
+          "$GRADLE_CMD" "$GRADLE_TASK" \
             --no-daemon \
             --stacktrace \
             -PGITHUB_REPO="${{ github.repository }}" \
@@ -103,18 +141,38 @@ jobs:
             -PAPP_VERSION_CODE="${{ env.APP_VERSION_CODE }}" \
             -PAPP_VERSION_NAME="${{ env.APP_VERSION_NAME }}"
 
+      - name: Verify APK Signature
+        run: |
+          if [ ! -s "$APK_PATH" ]; then
+            echo "::error::Expected APK not found at $APK_PATH"
+            exit 1
+          fi
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER="$(find "$SDK_DIR/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found in Android SDK build-tools."
+            exit 1
+          fi
+          CERT_OUT="$("$APKSIGNER" verify --print-certs "$APK_PATH")"
+          echo "$CERT_OUT"
+          SHA256_FP="$(echo "$CERT_OUT" | grep -m1 'SHA-256 digest:' | awk '{print $NF}' | tr '[:lower:]' '[:upper:]')"
+          echo "APK_SHA256=$SHA256_FP" >> "$GITHUB_ENV"
+
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ env.APK_PATH }}
 
       - name: Create GitHub Release and Upload APK
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: "Release ${{ env.RELEASE_TAG }}"
-          files: app/build/outputs/apk/debug/app-debug.apk
+          body: |
+            Versión **${{ env.RELEASE_TAG }}** (`versionCode: ${{ env.APP_VERSION_CODE }}`, modo `${{ env.BUILD_MODE }}`)
+            Firma SHA-256: `${{ env.APK_SHA256 }}`
+          files: ${{ env.APK_PATH }}
           generate_release_notes: true
           make_latest: true
         env:

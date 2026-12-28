@@ -24,6 +24,7 @@ data class UpdateUiState(
     val isDownloading: Boolean = false,
     val downloadProgress: Int? = null,
     val downloadedApk: File? = null,
+    val downloadedApkTag: String? = null,
     val needsInstallPermission: Boolean = false,
     val statusMessage: String? = null,
     val errorMessage: String? = null
@@ -139,7 +140,8 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
         if (_uiState.value.isDownloading) return
 
         val cached = _uiState.value.downloadedApk
-        if (cached != null && cached.exists() && cached.length() > 0L) {
+        val cachedTag = _uiState.value.downloadedApkTag
+        if (cached != null && cachedTag == info.tagName && cached.exists() && cached.length() > 0L) {
             launchInstaller(cached)
             return
         }
@@ -167,6 +169,7 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
                         isDownloading = false,
                         downloadProgress = 100,
                         downloadedApk = apkFile,
+                        downloadedApkTag = info.tagName,
                         errorMessage = null
                     )
                 }
@@ -219,8 +222,15 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             is InstallLaunchResult.Failed -> {
+                if (outcome.discardCachedApk) {
+                    runCatching { apkFile.delete() }
+                }
                 _uiState.update {
-                    it.copy(errorMessage = outcome.message)
+                    it.copy(
+                        downloadedApk = if (outcome.discardCachedApk) null else it.downloadedApk,
+                        downloadedApkTag = if (outcome.discardCachedApk) null else it.downloadedApkTag,
+                        errorMessage = outcome.message
+                    )
                 }
             }
         }

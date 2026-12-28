@@ -2,6 +2,8 @@ package com.example.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -9,9 +11,11 @@ import androidx.core.content.FileProvider
 import com.example.BuildConfig
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 data class AppUpdateInfo(
     val tagName: String,
@@ -32,7 +36,7 @@ sealed interface UpdateCheckResult {
 sealed interface InstallLaunchResult {
     data object Launched : InstallLaunchResult
     data object NeedsUnknownSourcesPermission : InstallLaunchResult
-    data class Failed(val message: String) : InstallLaunchResult
+    data class Failed(val message: String, val discardCachedApk: Boolean = false) : InstallLaunchResult
 }
 
 object GitHubUpdateManager {
@@ -237,6 +241,15 @@ object GitHubUpdateManager {
                 }
             }
 
+            if (totalBytes > 0 && tempFile.length() != totalBytes) {
+                tempFile.delete()
+                throw IllegalStateException("La descarga del APK quedó incompleta. Intenta de nuevo.")
+            }
+            if (!hasZipSignature(tempFile)) {
+                tempFile.delete()
+                throw IllegalStateException("El archivo descargado no es un paquete APK válido.")
+            }
+
             if (targetFile.exists()) targetFile.delete()
             if (!tempFile.renameTo(targetFile)) {
                 tempFile.copyTo(targetFile, overwrite = true)
@@ -269,8 +282,15 @@ object GitHubUpdateManager {
     }
 
     fun installApk(context: Context, apkFile: File): InstallLaunchResult {
-        if (!apkFile.exists() || apkFile.length() == 0L) {
-            return InstallLaunchResult.Failed("El archivo APK descargado no es válido")
+        if (!apkFile.exists() || apkFile.length() == 0L || !hasZipSignature(apkFile)) {
+            return InstallLaunchResult.Failed(
+                "El archivo APK descargado está dañado o incompleto. Intenta descargarlo de nuevo.",
+                discardCachedApk = true
+            )
+        }
+        val verificationError = verifyApkMatchesInstalledApp(context, apkFile)
+        if (verificationError != null) {
+            return verificationError
         }
         if (!canInstallPackages(context)) {
             return InstallLaunchResult.NeedsUnknownSourcesPermission
@@ -291,5 +311,115 @@ object GitHubUpdateManager {
         } catch (e: Exception) {
             InstallLaunchResult.Failed(e.message ?: "No se pudo abrir el instalador del sistema")
         }
+    }
+
+    private fun hasZipSignature(file: File): Boolean {
+        return runCatching {
+            if (file.length() < 4L) return false
+            val header = ByteArray(4)
+            FileInputStream(file).use { it.read(header) == 4 } &&
+                header[0] == 0x50.toByte() &&
+                header[1] == 0x4B.toByte() &&
+                header[2] == 0x03.toByte() &&
+                header[3] == 0x04.toByte()
+        }.getOrDefault(false)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun verifyApkMatchesInstalledApp(context: Context, apkFile: File): InstallLaunchResult.Failed? {
+        return runCatching {
+            val pm = context.packageManager
+            val sigFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                PackageManager.GET_SIGNATURES
+            }
+            val archiveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.PackageInfoFlags.of(sigFlag.toLong())
+                )
+            } else {
+                pm.getPackageArchiveInfo(apkFile.absolutePath, sigFlag)
+            } ?: return InstallLaunchResult.Failed(
+                "No se pudo leer el paquete APK descargado. Puede estar dañado o incompleto.",
+                discardCachedApk = true
+            )
+
+            if (archiveInfo.packageName != context.packageName) {
+                return InstallLaunchResult.Failed(
+                    "El paquete descargado (${archiveInfo.packageName}) no coincide con NubeLocal.",
+                    discardCachedApk = true
+                )
+            }
+
+            val installedInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(sigFlag.toLong())
+                )
+            } else {
+                pm.getPackageInfo(context.packageName, sigFlag)
+            }
+
+            val archiveVersionCode = packageVersionCode(archiveInfo)
+            val installedVersionCode = packageVersionCode(installedInfo)
+            if (archiveVersionCode < installedVersionCode) {
+                return InstallLaunchResult.Failed(
+                    "La actualización tiene una versión interna anterior ($archiveVersionCode < $installedVersionCode). Android no permite degradar la app."
+                )
+            }
+
+            val archiveSigners = extractSignerSha256Set(archiveInfo)
+            val installedSigners = extractSignerSha256Set(installedInfo)
+            if (archiveSigners.isEmpty()) {
+                return InstallLaunchResult.Failed(
+                    "El APK descargado no contiene una firma válida de Android.",
+                    discardCachedApk = true
+                )
+            }
+            if (installedSigners.isNotEmpty() && archiveSigners.intersect(installedSigners).isEmpty()) {
+                val installedShort = installedSigners.first().take(17)
+                val archiveShort = archiveSigners.first().take(17)
+                return InstallLaunchResult.Failed(
+                    "Conflicto de firma: el APK nuevo está firmado con otra llave.\n" +
+                        "Instalada: $installedShort…\n" +
+                        "Descargada: $archiveShort…\n" +
+                        "Desinstala la app actual una sola vez e instala este APK para que las futuras actualizaciones coincidan."
+                )
+            }
+            null
+        }.getOrNull()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun packageVersionCode(info: PackageInfo): Long {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            info.versionCode.toLong()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractSignerSha256Set(info: PackageInfo): Set<String> {
+        val rawCerts = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = info.signingInfo
+            if (signingInfo == null) {
+                emptyArray()
+            } else if (signingInfo.hasMultipleSigners()) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo.signingCertificateHistory
+            }
+        } else {
+            info.signatures ?: emptyArray()
+        }
+        return rawCerts.mapNotNull { sig ->
+            runCatching {
+                val digest = MessageDigest.getInstance("SHA-256").digest(sig.toByteArray())
+                digest.joinToString(":") { "%02X".format(it) }
+            }.getOrNull()
+        }.toSet()
     }
 }
