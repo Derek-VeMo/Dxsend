@@ -94,6 +94,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -129,7 +130,7 @@ fun HostScreen(
     onRemoveFolder: (String) -> Unit,
     onUpdateConfig: (com.example.model.HostServerConfig) -> Unit,
     onRegeneratePassword: () -> Unit,
-    onSaveGithubRepo: (String) -> Unit,
+    onSaveGithubSettings: (String, String) -> Unit,
     onCheckForUpdate: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -265,7 +266,7 @@ fun HostScreen(
             item {
                 AppUpdatesCard(
                     updateState = updateState,
-                    onSaveGithubRepo = onSaveGithubRepo,
+                    onSaveGithubSettings = onSaveGithubSettings,
                     onCheckForUpdate = onCheckForUpdate
                 )
             }
@@ -1252,10 +1253,11 @@ private fun ServerConfigCard(
 @Composable
 private fun AppUpdatesCard(
     updateState: com.example.update.UpdateUiState,
-    onSaveGithubRepo: (String) -> Unit,
+    onSaveGithubSettings: (String, String) -> Unit,
     onCheckForUpdate: () -> Unit
 ) {
     var repoText by remember(updateState.configuredRepo) { mutableStateOf(updateState.configuredRepo) }
+    var tokenText by remember(updateState.configuredToken) { mutableStateOf(updateState.configuredToken) }
     var expanded by remember { mutableStateOf(updateState.configuredRepo.isBlank()) }
 
     Card(
@@ -1320,11 +1322,23 @@ private fun AppUpdatesCard(
                         value = repoText,
                         onValueChange = { repoText = it },
                         label = { Text(stringResource(R.string.update_repo_label)) },
-                        placeholder = { Text("usuario/nubelocal") },
+                        placeholder = { Text("Derek-VeMo/Dxsend") },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("github_repo_input")
+                    )
+
+                    OutlinedTextField(
+                        value = tokenText,
+                        onValueChange = { tokenText = it },
+                        label = { Text("Token de GitHub (opcional, solo repos privados)") },
+                        placeholder = { Text("ghp_…") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("github_token_input")
                     )
 
                     if (updateState.statusMessage != null) {
@@ -1340,14 +1354,14 @@ private fun AppUpdatesCard(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         OutlinedButton(
-                            onClick = { onSaveGithubRepo(repoText) },
+                            onClick = { onSaveGithubSettings(repoText, tokenText) },
                             border = BorderStroke(1.dp, BorderHairline),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
                                 .testTag("save_github_repo_button")
                         ) {
-                            Text("Guardar repo", color = Color.White)
+                            Text("Guardar", color = Color.White)
                         }
                         Button(
                             onClick = onCheckForUpdate,

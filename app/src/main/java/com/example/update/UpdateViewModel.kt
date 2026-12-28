@@ -15,9 +15,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+data class SignatureMismatchInfo(
+    val installedFingerprintShort: String,
+    val downloadedFingerprintShort: String,
+    val apkFile: File
+)
+
 data class UpdateUiState(
     val configuredRepo: String = "",
-    val currentVersionLabel: String = BuildConfig.RELEASE_TAG.ifBlank { "v${BuildConfig.VERSION_NAME}" },
+    val configuredToken: String = "",
+    val currentVersionLabel: String = buildCurrentVersionLabel(),
     val isChecking: Boolean = false,
     val availableUpdate: AppUpdateInfo? = null,
     val showUpdateDialog: Boolean = false,
@@ -26,9 +33,17 @@ data class UpdateUiState(
     val downloadedApk: File? = null,
     val downloadedApkTag: String? = null,
     val needsInstallPermission: Boolean = false,
+    val signatureMismatch: SignatureMismatchInfo? = null,
+    val savedApkLocation: String? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null
 )
+
+private fun buildCurrentVersionLabel(): String {
+    val base = BuildConfig.RELEASE_TAG.ifBlank { "v${BuildConfig.VERSION_NAME}" }
+    val sha = BuildConfig.BUILD_SHA.trim()
+    return if (sha.isNotEmpty()) "$base ($sha)" else base
+}
 
 class UpdateViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -39,8 +54,18 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                GitHubUpdateManager.cleanupOldApks(getApplication())
+            }
+        }
+        viewModelScope.launch {
             repository.githubRepoFlow.collect { repo ->
                 _uiState.update { it.copy(configuredRepo = repo) }
+            }
+        }
+        viewModelScope.launch {
+            repository.githubTokenFlow.collect { token ->
+                _uiState.update { it.copy(configuredToken = token) }
             }
         }
         viewModelScope.launch {
@@ -51,15 +76,17 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun saveGithubRepo(rawRepo: String) {
+    fun saveGithubSettings(rawRepo: String, rawToken: String) {
         val normalized = GitHubUpdateManager.normalizeRepo(rawRepo)
         viewModelScope.launch {
             repository.setGithubRepo(rawRepo)
+            repository.setGithubToken(rawToken)
             _uiState.update {
                 it.copy(
                     configuredRepo = normalized,
+                    configuredToken = rawToken.trim(),
                     statusMessage = if (normalized.isNotEmpty()) {
-                        "Repositorio guardado: $normalized"
+                        "Configuración guardada: $normalized"
                     } else {
                         "Formato inválido. Usa usuario/repositorio"
                     },
@@ -76,6 +103,7 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
         if (_uiState.value.isChecking || _uiState.value.isDownloading) return
         viewModelScope.launch {
             val repo = repository.githubRepoFlow.first()
+            val token = repository.githubTokenFlow.first()
             if (repo.isBlank()) {
                 if (manual) {
                     _uiState.update {
@@ -89,12 +117,17 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     isChecking = true,
                     errorMessage = null,
+                    signatureMismatch = null,
+                    savedApkLocation = null,
                     statusMessage = if (manual) "Buscando actualizaciones en GitHub…" else null
                 )
             }
 
             val result = withContext(Dispatchers.IO) {
-                GitHubUpdateManager.checkLatestRelease(repo)
+                GitHubUpdateManager.checkLatestRelease(
+                    rawRepo = repo,
+                    githubToken = token
+                )
             }
 
             when (result) {
@@ -104,6 +137,8 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
                             isChecking = false,
                             availableUpdate = result.info,
                             showUpdateDialog = true,
+                            signatureMismatch = null,
+                            savedApkLocation = null,
                             statusMessage = "Nueva versión disponible: ${result.info.tagName}",
                             errorMessage = null
                         )
@@ -152,13 +187,16 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
                 isDownloading = true,
                 downloadProgress = 0,
                 needsInstallPermission = false,
+                signatureMismatch = null,
+                savedApkLocation = null,
                 errorMessage = null
             )
         }
 
         viewModelScope.launch {
+            val token = repository.githubTokenFlow.first()
             val downloadResult = withContext(Dispatchers.IO) {
-                GitHubUpdateManager.downloadApk(ctx, info.apkDownloadUrl) { pct ->
+                GitHubUpdateManager.downloadApk(ctx, info, githubToken = token) { pct ->
                     _uiState.update { it.copy(downloadProgress = pct) }
                 }
             }
@@ -186,6 +224,31 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun saveMismatchApkToDownloads() {
+        val apk = _uiState.value.signatureMismatch?.apkFile ?: _uiState.value.downloadedApk ?: return
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                GitHubUpdateManager.saveApkToDownloads(getApplication(), apk)
+            }
+            res.onSuccess { location ->
+                _uiState.update {
+                    it.copy(
+                        savedApkLocation = location,
+                        errorMessage = null
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(errorMessage = err.message ?: "No se pudo guardar el APK en Descargas")
+                }
+            }
+        }
+    }
+
+    fun openAppInfoSettings() {
+        GitHubUpdateManager.openAppInfoSettings(getApplication())
+    }
+
     fun openInstallPermissionSettings() {
         GitHubUpdateManager.openInstallPermissionSettings(getApplication())
     }
@@ -210,13 +273,31 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
         when (val outcome = GitHubUpdateManager.installApk(getApplication(), apkFile)) {
             InstallLaunchResult.Launched -> {
                 _uiState.update {
-                    it.copy(needsInstallPermission = false, errorMessage = null)
+                    it.copy(
+                        needsInstallPermission = false,
+                        signatureMismatch = null,
+                        errorMessage = null
+                    )
                 }
             }
             InstallLaunchResult.NeedsUnknownSourcesPermission -> {
                 _uiState.update {
                     it.copy(
                         needsInstallPermission = true,
+                        signatureMismatch = null,
+                        errorMessage = null
+                    )
+                }
+            }
+            is InstallLaunchResult.SignatureMismatch -> {
+                _uiState.update {
+                    it.copy(
+                        signatureMismatch = SignatureMismatchInfo(
+                            installedFingerprintShort = outcome.installedFingerprintShort,
+                            downloadedFingerprintShort = outcome.downloadedFingerprintShort,
+                            apkFile = outcome.apkFile
+                        ),
+                        needsInstallPermission = false,
                         errorMessage = null
                     )
                 }
@@ -229,6 +310,7 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         downloadedApk = if (outcome.discardCachedApk) null else it.downloadedApk,
                         downloadedApkTag = if (outcome.discardCachedApk) null else it.downloadedApkTag,
+                        signatureMismatch = null,
                         errorMessage = outcome.message
                     )
                 }

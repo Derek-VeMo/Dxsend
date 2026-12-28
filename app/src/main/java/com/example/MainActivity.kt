@@ -280,7 +280,7 @@ fun NubeLocalApp() {
                             onRemoveFolder = hostViewModel::removeFolder,
                             onUpdateConfig = hostViewModel::updateConfig,
                             onRegeneratePassword = hostViewModel::regeneratePassword,
-                            onSaveGithubRepo = updateViewModel::saveGithubRepo,
+                            onSaveGithubSettings = updateViewModel::saveGithubSettings,
                             onCheckForUpdate = { updateViewModel.checkUpdates(manual = true) },
                             modifier = Modifier.statusBarsPadding()
                         )
@@ -443,6 +443,8 @@ fun NubeLocalApp() {
                 state = updateUiState,
                 onDownloadAndInstall = updateViewModel::startDownloadAndInstall,
                 onOpenPermissionSettings = updateViewModel::openInstallPermissionSettings,
+                onSaveApkToDownloads = updateViewModel::saveMismatchApkToDownloads,
+                onOpenAppInfo = updateViewModel::openAppInfoSettings,
                 onDismiss = updateViewModel::dismissDialog
             )
         }

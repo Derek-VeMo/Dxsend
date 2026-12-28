@@ -42,6 +42,7 @@ class SettingsRepository(private val context: Context) {
         val SHARED_FOLDERS_JSON = stringPreferencesKey("shared_folders_json")
         val SAVED_SERVERS_JSON = stringPreferencesKey("saved_servers_json")
         val GITHUB_REPO = stringPreferencesKey("github_repo_slug")
+        val GITHUB_TOKEN = stringPreferencesKey("github_api_token")
     }
 
     val hostConfigFlow: Flow<HostServerConfig> = context.nubeDataStore.data.map { prefs ->
@@ -74,7 +75,15 @@ class SettingsRepository(private val context: Context) {
 
     val githubRepoFlow: Flow<String> = context.nubeDataStore.data.map { prefs ->
         val stored = prefs[Keys.GITHUB_REPO]?.trim().orEmpty()
-        if (stored.isNotEmpty()) stored else GitHubUpdateManager.normalizeRepo(BuildConfig.GITHUB_REPO)
+        when {
+            stored.isNotEmpty() -> stored
+            BuildConfig.GITHUB_REPO.isNotBlank() -> GitHubUpdateManager.normalizeRepo(BuildConfig.GITHUB_REPO)
+            else -> "Derek-VeMo/Dxsend"
+        }
+    }
+
+    val githubTokenFlow: Flow<String> = context.nubeDataStore.data.map { prefs ->
+        prefs[Keys.GITHUB_TOKEN]?.trim().orEmpty()
     }
 
     val vaultPinConfiguredFlow: Flow<Boolean> = context.nubeDataStore.data.map { prefs ->
@@ -181,6 +190,12 @@ class SettingsRepository(private val context: Context) {
         val normalized = GitHubUpdateManager.normalizeRepo(rawRepo)
         context.nubeDataStore.edit { prefs ->
             prefs[Keys.GITHUB_REPO] = normalized
+        }
+    }
+
+    suspend fun setGithubToken(rawToken: String) {
+        context.nubeDataStore.edit { prefs ->
+            prefs[Keys.GITHUB_TOKEN] = rawToken.trim()
         }
     }
 

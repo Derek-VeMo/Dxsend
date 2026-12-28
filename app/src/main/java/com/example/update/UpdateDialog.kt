@@ -15,8 +15,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.NewReleases
+import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -50,6 +53,8 @@ fun UpdateAvailableDialog(
     state: UpdateUiState,
     onDownloadAndInstall: () -> Unit,
     onOpenPermissionSettings: () -> Unit,
+    onSaveApkToDownloads: () -> Unit,
+    onOpenAppInfo: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val info = state.availableUpdate ?: return
@@ -80,8 +85,12 @@ fun UpdateAvailableDialog(
                         style = MaterialTheme.typography.titleLarge,
                         color = Color.White
                     )
+                    val targetLabel = buildString {
+                        append(info.tagName)
+                        if (info.buildSha.isNotBlank()) append(" (${info.buildSha})")
+                    }
                     Text(
-                        text = "${state.currentVersionLabel} → ${info.tagName}",
+                        text = "${state.currentVersionLabel} → $targetLabel",
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = JetBrainsMonoFontFamily,
                         color = TextSecondary
@@ -164,6 +173,88 @@ fun UpdateAvailableDialog(
                     }
                 }
 
+                val mismatch = state.signatureMismatch
+                if (mismatch != null) {
+                    Surface(
+                        color = SlateSurface,
+                        border = BorderStroke(1.dp, Color.White),
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Warning,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Firma distinta detectada",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = Color.White
+                                )
+                            }
+                            Text(
+                                text = "La versión instalada tiene una firma anterior. Guarda el APK en Descargas/NubeLocal, desinstala esta copia una sola vez e instala el archivo guardado para que las próximas actualizaciones entren directo.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                            Text(
+                                text = "Instalada: ${mismatch.installedFingerprintShort}…\nNueva: ${mismatch.downloadedFingerprintShort}…",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                color = Color.White
+                            )
+                            if (state.savedApkLocation != null) {
+                                Text(
+                                    text = "Guardado en: ${state.savedApkLocation}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onSaveApkToDownloads,
+                                border = BorderStroke(1.dp, Color.White),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("update_save_downloads_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.SaveAlt,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Guardar en Descargas/NubeLocal", color = Color.White)
+                            }
+                            OutlinedButton(
+                                onClick = onOpenAppInfo,
+                                border = BorderStroke(1.dp, BorderHairline),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("update_open_app_info_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Info,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Abrir info de la app", color = Color.White)
+                            }
+                        }
+                    }
+                }
+
                 if (state.needsInstallPermission) {
                     Surface(
                         color = SlateSurface,
@@ -199,6 +290,7 @@ fun UpdateAvailableDialog(
                                 border = BorderStroke(1.dp, Color.White),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .height(48.dp)
                                     .testTag("update_permission_button")
                             ) {
                                 Text("Permitir instalación", color = Color.White)

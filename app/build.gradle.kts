@@ -16,6 +16,7 @@ android {
   val releaseTagProp = ((project.findProperty("RELEASE_TAG") as String?) ?: System.getenv("RELEASE_TAG")).orEmpty().trim().ifEmpty { "v1.0" }
   val appVersionCodeProp = ((project.findProperty("APP_VERSION_CODE") as String?) ?: System.getenv("APP_VERSION_CODE"))?.trim()?.toIntOrNull() ?: 1
   val appVersionNameProp = ((project.findProperty("APP_VERSION_NAME") as String?) ?: System.getenv("APP_VERSION_NAME")).orEmpty().trim().ifEmpty { "1.0" }
+  val buildShaProp = ((project.findProperty("BUILD_SHA") as String?) ?: System.getenv("BUILD_SHA")).orEmpty().trim()
 
   defaultConfig {
     applicationId = "com.aistudio.nubelocal.kmxqz"
@@ -26,6 +27,7 @@ android {
 
     buildConfigField("String", "GITHUB_REPO", "\"${githubRepoProp.replace("\"", "")}\"")
     buildConfigField("String", "RELEASE_TAG", "\"${releaseTagProp.replace("\"", "")}\"")
+    buildConfigField("String", "BUILD_SHA", "\"${buildShaProp.replace("\"", "")}\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
