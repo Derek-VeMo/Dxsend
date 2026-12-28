@@ -129,6 +129,10 @@ class LanServerScanner(private val context: Context) {
 
     private fun buildProbeCandidates(): List<String> {
         val candidates = linkedSetOf<String>()
+        runCatching {
+            val mdnsIp = java.net.InetAddress.getByName("nubelocal.local").hostAddress
+            if (!mdnsIp.isNullOrBlank()) candidates.add(mdnsIp)
+        }
         candidates.addAll(NetworkUtils.getCandidateGatewayIps())
 
         val localAddresses = NetworkUtils.getLocalIpv4Addresses()

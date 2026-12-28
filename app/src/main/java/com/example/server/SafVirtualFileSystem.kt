@@ -5,8 +5,12 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import com.example.data.NetworkUtils
+import com.example.data.VaultManager
 import com.example.model.MediaKind
 import com.example.model.SharedFolder
+import com.example.model.VaultItem
+import com.example.model.VaultStorageInfo
+import java.io.File
 import java.io.FileInputStream
 import java.nio.channels.FileChannel
 import java.util.concurrent.ConcurrentHashMap
@@ -19,20 +23,40 @@ data class VirtualFileEntry(
     val lastModifiedMs: Long,
     val mimeType: String,
     val mediaKind: MediaKind,
-    val documentUri: Uri?
+    val documentUri: Uri?,
+    val vaultFile: File? = null,
+    val canDelete: Boolean = false,
+    val inVault: Boolean = false
 )
+
+sealed interface DeleteResult {
+    data object Deleted : DeleteResult
+    data object NotFound : DeleteResult
+    data class Denied(val reason: String) : DeleteResult
+}
 
 interface VirtualFileProvider {
     fun normalizePath(rawPath: String, cwd: String = "/"): String
     fun listDirectory(virtualPath: String): List<VirtualFileEntry>?
     fun stat(virtualPath: String): VirtualFileEntry?
     fun openSeekableFile(virtualPath: String): SafVirtualFileSystem.OpenedFile?
+    fun deleteFile(virtualPath: String): DeleteResult = DeleteResult.Denied("Operación no disponible")
+    fun commitVaultUpload(tempFile: File, desiredName: String): Result<VaultItem> =
+        Result.failure(UnsupportedOperationException("Subida no disponible"))
+    fun createVaultStagingFile(): File? = null
+    fun getVaultStorageInfo(): VaultStorageInfo? = null
 }
 
-class SafVirtualFileSystem(private val context: Context) : VirtualFileProvider {
+class SafVirtualFileSystem(
+    private val context: Context,
+    private val vaultManager: VaultManager = VaultManager.getInstance(context)
+) : VirtualFileProvider {
 
     @Volatile
     private var folders: List<SharedFolder> = emptyList()
+
+    @Volatile
+    private var vaultShareEnabled: Boolean = true
 
     private val pathToUriCache = ConcurrentHashMap<String, ResolvedNode>()
 
@@ -44,12 +68,17 @@ class SafVirtualFileSystem(private val context: Context) : VirtualFileProvider {
         val sizeBytes: Long,
         val lastModifiedMs: Long,
         val mimeType: String,
-        val name: String
+        val name: String,
+        val flags: Int = 0
     )
 
     fun updateFolders(newFolders: List<SharedFolder>) {
         folders = newFolders
         pathToUriCache.clear()
+    }
+
+    fun updateVaultShareEnabled(enabled: Boolean) {
+        vaultShareEnabled = enabled
     }
 
     override fun normalizePath(rawPath: String, cwd: String): String {
@@ -69,24 +98,85 @@ class SafVirtualFileSystem(private val context: Context) : VirtualFileProvider {
         return if (stack.isEmpty()) "/" else "/" + stack.joinToString("/")
     }
 
+    private fun isVaultRootPath(norm: String): Boolean {
+        return norm.equals(VaultManager.VIRTUAL_FOLDER_PATH, ignoreCase = true)
+    }
+
+    private fun vaultChildName(norm: String): String? {
+        val prefix = VaultManager.VIRTUAL_FOLDER_PATH + "/"
+        return if (norm.startsWith(prefix, ignoreCase = true)) {
+            val rest = norm.substring(prefix.length)
+            if (rest.isBlank() || rest.contains("/")) null else rest
+        } else {
+            null
+        }
+    }
+
     override fun listDirectory(virtualPath: String): List<VirtualFileEntry>? {
         val norm = normalizePath(virtualPath)
         if (norm == "/") {
-            return folders.map { folder ->
+            val roots = mutableListOf<VirtualFileEntry>()
+            if (vaultShareEnabled) {
+                val info = vaultManager.getStorageInfo()
+                roots.add(
+                    VirtualFileEntry(
+                        name = VaultManager.VIRTUAL_FOLDER_NAME,
+                        virtualPath = VaultManager.VIRTUAL_FOLDER_PATH,
+                        isDirectory = true,
+                        sizeBytes = info.usedBytes,
+                        lastModifiedMs = System.currentTimeMillis(),
+                        mimeType = DocumentsContract.Document.MIME_TYPE_DIR,
+                        mediaKind = MediaKind.FOLDER,
+                        documentUri = null,
+                        vaultFile = null,
+                        canDelete = false,
+                        inVault = true
+                    )
+                )
+            }
+            folders.forEach { folder ->
                 val treeUri = Uri.parse(folder.uriString)
                 val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
                 val rootDocUri = rootDocId?.let { DocumentsContract.buildDocumentUriUsingTree(treeUri, it) }
-                VirtualFileEntry(
-                    name = folder.alias,
-                    virtualPath = "/${folder.alias}",
-                    isDirectory = true,
-                    sizeBytes = 0L,
-                    lastModifiedMs = System.currentTimeMillis(),
-                    mimeType = DocumentsContract.Document.MIME_TYPE_DIR,
-                    mediaKind = MediaKind.FOLDER,
-                    documentUri = rootDocUri
+                roots.add(
+                    VirtualFileEntry(
+                        name = folder.alias,
+                        virtualPath = "/${folder.alias}",
+                        isDirectory = true,
+                        sizeBytes = 0L,
+                        lastModifiedMs = System.currentTimeMillis(),
+                        mimeType = DocumentsContract.Document.MIME_TYPE_DIR,
+                        mediaKind = MediaKind.FOLDER,
+                        documentUri = rootDocUri,
+                        canDelete = false,
+                        inVault = false
+                    )
                 )
-            }.sortedBy { it.name.lowercase() }
+            }
+            return roots.sortedWith(
+                compareByDescending<VirtualFileEntry> { it.inVault }
+                    .thenBy { it.name.lowercase() }
+            )
+        }
+
+        if (isVaultRootPath(norm)) {
+            if (!vaultShareEnabled) return null
+            return vaultManager.listItems().map { item ->
+                val file = File(item.absolutePath)
+                VirtualFileEntry(
+                    name = item.name,
+                    virtualPath = "${VaultManager.VIRTUAL_FOLDER_PATH}/${item.name}",
+                    isDirectory = false,
+                    sizeBytes = item.sizeBytes,
+                    lastModifiedMs = item.lastModifiedMs,
+                    mimeType = item.mimeType,
+                    mediaKind = item.mediaKind,
+                    documentUri = null,
+                    vaultFile = file,
+                    canDelete = true,
+                    inVault = true
+                )
+            }
         }
 
         val resolved = resolveNode(norm) ?: return null
@@ -99,7 +189,8 @@ class SafVirtualFileSystem(private val context: Context) : VirtualFileProvider {
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
             DocumentsContract.Document.COLUMN_MIME_TYPE,
             DocumentsContract.Document.COLUMN_SIZE,
-            DocumentsContract.Document.COLUMN_LAST_MODIFIED
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+            DocumentsContract.Document.COLUMN_FLAGS
         )
 
         runCatching {
@@ -109,6 +200,7 @@ class SafVirtualFileSystem(private val context: Context) : VirtualFileProvider {
                 val mimeIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
                 val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
                 val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                val flagsIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_FLAGS)
 
                 while (cursor.moveToNext()) {
                     val docId = cursor.getString(idIdx) ?: continue
@@ -117,6 +209,8 @@ class SafVirtualFileSystem(private val context: Context) : VirtualFileProvider {
                     val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
                     val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
                     val modified = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else System.currentTimeMillis()
+                    val flags = if (flagsIdx >= 0 && !cursor.isNull(flagsIdx)) cursor.getInt(flagsIdx) else 0
+                    val canDel = !isDir && (flags and DocumentsContract.Document.FLAG_SUPPORTS_DELETE) != 0
                     val docUri = DocumentsContract.buildDocumentUriUsingTree(resolved.treeUri, docId)
                     val childPath = "$norm/$name"
 
@@ -128,7 +222,8 @@ class SafVirtualFileSystem(private val context: Context) : VirtualFileProvider {
                         sizeBytes = size,
                         lastModifiedMs = modified,
                         mimeType = mime,
-                        name = name
+                        name = name,
+                        flags = flags
                     )
 
                     entries.add(
@@ -142,7 +237,9 @@ class SafVirtualFileSystem(private val context: Context) : VirtualFileProvider {
                                 mime == "application/octet-stream" || mime.isBlank()
                             } ?: mime,
                             mediaKind = NetworkUtils.detectMediaKind(name, isDir),
-                            documentUri = docUri
+                            documentUri = docUri,
+                            canDelete = canDel || !isDir,
+                            inVault = false
                         )
                     )
                 }
@@ -169,6 +266,40 @@ class SafVirtualFileSystem(private val context: Context) : VirtualFileProvider {
                 documentUri = null
             )
         }
+        if (isVaultRootPath(norm)) {
+            if (!vaultShareEnabled) return null
+            val info = vaultManager.getStorageInfo()
+            return VirtualFileEntry(
+                name = VaultManager.VIRTUAL_FOLDER_NAME,
+                virtualPath = VaultManager.VIRTUAL_FOLDER_PATH,
+                isDirectory = true,
+                sizeBytes = info.usedBytes,
+                lastModifiedMs = System.currentTimeMillis(),
+                mimeType = DocumentsContract.Document.MIME_TYPE_DIR,
+                mediaKind = MediaKind.FOLDER,
+                documentUri = null,
+                canDelete = false,
+                inVault = true
+            )
+        }
+        vaultChildName(norm)?.let { name ->
+            if (!vaultShareEnabled) return null
+            val file = vaultManager.getFile(name) ?: return null
+            return VirtualFileEntry(
+                name = file.name,
+                virtualPath = "${VaultManager.VIRTUAL_FOLDER_PATH}/${file.name}",
+                isDirectory = false,
+                sizeBytes = file.length(),
+                lastModifiedMs = file.lastModified(),
+                mimeType = NetworkUtils.guessMimeType(file.name),
+                mediaKind = NetworkUtils.detectMediaKind(file.name, false),
+                documentUri = null,
+                vaultFile = file,
+                canDelete = true,
+                inVault = true
+            )
+        }
+
         val node = resolveNode(norm) ?: return null
         return VirtualFileEntry(
             name = node.name,
@@ -178,12 +309,29 @@ class SafVirtualFileSystem(private val context: Context) : VirtualFileProvider {
             lastModifiedMs = node.lastModifiedMs,
             mimeType = node.mimeType,
             mediaKind = NetworkUtils.detectMediaKind(node.name, node.isDirectory),
-            documentUri = node.docUri
+            documentUri = node.docUri,
+            canDelete = !node.isDirectory,
+            inVault = false
         )
     }
 
     override fun openSeekableFile(virtualPath: String): OpenedFile? {
         val norm = normalizePath(virtualPath)
+        vaultChildName(norm)?.let { name ->
+            if (!vaultShareEnabled) return null
+            val file = vaultManager.getFile(name) ?: return null
+            val stream = FileInputStream(file)
+            val channel = stream.channel
+            return OpenedFile(
+                pfd = null,
+                stream = stream,
+                channel = channel,
+                sizeBytes = file.length(),
+                mimeType = NetworkUtils.guessMimeType(file.name),
+                name = file.name
+            )
+        }
+
         val node = resolveNode(norm) ?: return null
         if (node.isDirectory) return null
         val pfd = context.contentResolver.openFileDescriptor(node.docUri, "r") ?: return null
@@ -201,6 +349,45 @@ class SafVirtualFileSystem(private val context: Context) : VirtualFileProvider {
             name = node.name
         )
     }
+
+    override fun deleteFile(virtualPath: String): DeleteResult {
+        val norm = normalizePath(virtualPath)
+        vaultChildName(norm)?.let { name ->
+            if (!vaultShareEnabled) return DeleteResult.Denied("La Bóveda no está compartida actualmente")
+            return if (vaultManager.deleteItem(name)) {
+                DeleteResult.Deleted
+            } else {
+                DeleteResult.NotFound
+            }
+        }
+        if (norm == "/" || isVaultRootPath(norm)) {
+            return DeleteResult.Denied("No se puede eliminar la carpeta raíz")
+        }
+
+        val node = resolveNode(norm) ?: return DeleteResult.NotFound
+        if (node.isDirectory) return DeleteResult.Denied("Solo se permite eliminar archivos individuales")
+        return try {
+            val ok = DocumentsContract.deleteDocument(context.contentResolver, node.docUri)
+            if (ok) {
+                pathToUriCache.remove(norm)
+                DeleteResult.Deleted
+            } else {
+                DeleteResult.Denied("El sistema no permitió eliminar este archivo. Revisa el permiso de escritura de la carpeta.")
+            }
+        } catch (_: SecurityException) {
+            DeleteResult.Denied("Esta carpeta está en modo solo lectura. Quítala y vuelve a añadirla para conceder permiso de borrado.")
+        } catch (e: Exception) {
+            DeleteResult.Denied(e.message ?: "No se pudo eliminar el archivo")
+        }
+    }
+
+    override fun createVaultStagingFile(): File = vaultManager.createStagingFile()
+
+    override fun commitVaultUpload(tempFile: File, desiredName: String): Result<VaultItem> {
+        return vaultManager.commitStagingFile(tempFile, desiredName)
+    }
+
+    override fun getVaultStorageInfo(): VaultStorageInfo = vaultManager.getStorageInfo()
 
     private fun resolveNode(normalizedPath: String): ResolvedNode? {
         if (normalizedPath == "/") return null
@@ -235,7 +422,8 @@ class SafVirtualFileSystem(private val context: Context) : VirtualFileProvider {
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                 DocumentsContract.Document.COLUMN_MIME_TYPE,
                 DocumentsContract.Document.COLUMN_SIZE,
-                DocumentsContract.Document.COLUMN_LAST_MODIFIED
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                DocumentsContract.Document.COLUMN_FLAGS
             )
 
             var matched: ResolvedNode? = null
@@ -246,6 +434,7 @@ class SafVirtualFileSystem(private val context: Context) : VirtualFileProvider {
                     val mimeIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
                     val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
                     val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                    val flagsIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_FLAGS)
 
                     while (cursor.moveToNext()) {
                         val name = cursor.getString(nameIdx) ?: continue
@@ -255,6 +444,7 @@ class SafVirtualFileSystem(private val context: Context) : VirtualFileProvider {
                             val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
                             val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
                             val modified = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else System.currentTimeMillis()
+                            val flags = if (flagsIdx >= 0 && !cursor.isNull(flagsIdx)) cursor.getInt(flagsIdx) else 0
                             val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
                             matched = ResolvedNode(
                                 treeUri = treeUri,
@@ -264,7 +454,8 @@ class SafVirtualFileSystem(private val context: Context) : VirtualFileProvider {
                                 sizeBytes = size,
                                 lastModifiedMs = modified,
                                 mimeType = mime,
-                                name = name
+                                name = name,
+                                flags = flags
                             )
                             break
                         }

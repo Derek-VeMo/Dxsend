@@ -35,6 +35,7 @@ data class ConnectFormState(
     val hasScannedOnce: Boolean = false,
     val discoveredServers: List<DiscoveredServer> = emptyList(),
     val isConnecting: Boolean = false,
+    val statusMessage: String? = null,
     val errorMessage: String? = null
 )
 
@@ -50,10 +51,10 @@ class ConnectViewModel(application: Application) : AndroidViewModel(application)
     val savedServers: StateFlow<List<SavedServerProfile>> = repository.savedServersFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    fun updateHost(value: String) = _formState.update { it.copy(host = value, errorMessage = null) }
+    fun updateHost(value: String) = _formState.update { it.copy(host = value, errorMessage = null, statusMessage = null) }
     fun updatePort(value: String) = _formState.update {
         val filtered = value.filter { ch -> ch.isDigit() }.take(5)
-        it.copy(portText = filtered, errorMessage = null)
+        it.copy(portText = filtered, errorMessage = null, statusMessage = null)
     }
 
     fun updateUsername(value: String) = _formState.update { it.copy(username = value, errorMessage = null) }
@@ -75,6 +76,7 @@ class ConnectViewModel(application: Application) : AndroidViewModel(application)
                 mode = FtpMode.PASSIVE,
                 encoding = FtpEncoding.UTF_8,
                 httpPortHint = null,
+                statusMessage = null,
                 errorMessage = null
             )
         }
@@ -87,6 +89,7 @@ class ConnectViewModel(application: Application) : AndroidViewModel(application)
                 portText = server.ftpPort.toString(),
                 serverName = server.serviceName,
                 httpPortHint = server.httpPort,
+                statusMessage = null,
                 errorMessage = null
             )
         }
@@ -104,6 +107,7 @@ class ConnectViewModel(application: Application) : AndroidViewModel(application)
                 mode = profile.mode,
                 encoding = profile.encoding,
                 httpPortHint = profile.httpPort,
+                statusMessage = null,
                 errorMessage = null
             )
         }
@@ -116,6 +120,7 @@ class ConnectViewModel(application: Application) : AndroidViewModel(application)
                 isScanning = true,
                 hasScannedOnce = true,
                 discoveredServers = emptyList(),
+                statusMessage = null,
                 errorMessage = null
             )
         }
@@ -134,7 +139,7 @@ class ConnectViewModel(application: Application) : AndroidViewModel(application)
         val host = s.host.trim()
         val port = s.portText.toIntOrNull()
         if (host.isEmpty()) {
-            _formState.update { it.copy(errorMessage = "Ingresa la dirección IP del servidor") }
+            _formState.update { it.copy(errorMessage = "Ingresa la dirección IP o nubelocal.local") }
             return
         }
         if (port == null || port !in 1..65535) {
@@ -155,33 +160,97 @@ class ConnectViewModel(application: Application) : AndroidViewModel(application)
             anonymous = s.anonymous,
             mode = s.mode,
             encoding = s.encoding,
-            httpPort = s.httpPortHint
+            httpPort = s.httpPortHint,
+            hostname = if (host.endsWith(".local", ignoreCase = true)) host else ""
         )
         connectProfile(profile, onSuccess)
     }
 
     fun connectProfile(profile: SavedServerProfile, onSuccess: (SavedServerProfile) -> Unit) {
         if (_formState.value.isConnecting) return
-        _formState.update { it.copy(isConnecting = true, errorMessage = null) }
+        _formState.update {
+            it.copy(
+                isConnecting = true,
+                errorMessage = null,
+                statusMessage = "Conectando con ${profile.displayTitle()}…"
+            )
+        }
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                FtpClientSession(profile).use { session ->
-                    session.connect()
-                }
-            }
-            if (result.isSuccess) {
+            // 1. Direct attempt with saved host / hostname
+            val directResult = tryConnect(profile)
+            if (directResult.isSuccess) {
                 repository.upsertSavedServer(profile)
-                _formState.update { it.copy(isConnecting = false, errorMessage = null) }
+                _formState.update { it.copy(isConnecting = false, statusMessage = null, errorMessage = null) }
                 onSuccess(profile)
-            } else {
-                val msg = result.exceptionOrNull()?.message ?: "No se pudo conectar al servidor"
-                _formState.update {
-                    it.copy(
-                        isConnecting = false,
-                        errorMessage = "Error de conexión: $msg"
-                    )
+                return@launch
+            }
+
+            // 2. Smart auto-rediscovery: try hostname (.local) if available, then scan LAN by serverName/port
+            _formState.update {
+                it.copy(
+                    statusMessage = "IP cambiada o sin respuesta. Buscando ${profile.displayTitle()} en la red…"
+                )
+            }
+
+            if (profile.hostname.isNotBlank() && !profile.host.equals(profile.hostname, ignoreCase = true)) {
+                val hostProfile = profile.copy(host = profile.hostname)
+                if (tryConnect(hostProfile).isSuccess) {
+                    repository.upsertSavedServer(hostProfile)
+                    _formState.update { it.copy(isConnecting = false, statusMessage = null, errorMessage = null) }
+                    onSuccess(hostProfile)
+                    return@launch
                 }
             }
+
+            val discovered = scanner.scan(durationMs = 2_600L) {}
+            val rankedCandidates = discovered.sortedWith(
+                compareByDescending<DiscoveredServer> {
+                    profile.serverName.isNotBlank() && it.serviceName.equals(profile.serverName, ignoreCase = true)
+                }.thenByDescending {
+                    profile.serverName.isNotBlank() && it.serviceName.contains(profile.serverName, ignoreCase = true)
+                }.thenByDescending {
+                    it.ftpPort == profile.port
+                }
+            )
+
+            for (candidate in rankedCandidates) {
+                if (candidate.host == profile.host && candidate.ftpPort == profile.port) continue
+                val updated = profile.copy(
+                    host = candidate.host,
+                    port = candidate.ftpPort,
+                    serverName = profile.serverName.ifBlank { candidate.serviceName },
+                    httpPort = candidate.httpPort ?: profile.httpPort
+                )
+                if (tryConnect(updated).isSuccess) {
+                    repository.upsertSavedServer(updated)
+                    _formState.update {
+                        it.copy(
+                            isConnecting = false,
+                            host = updated.host,
+                            portText = updated.port.toString(),
+                            statusMessage = null,
+                            errorMessage = null
+                        )
+                    }
+                    onSuccess(updated)
+                    return@launch
+                }
+            }
+
+            val msg = directResult.exceptionOrNull()?.message ?: "No se pudo conectar al servidor"
+            _formState.update {
+                it.copy(
+                    isConnecting = false,
+                    statusMessage = null,
+                    errorMessage = "Error de conexión: $msg (no se detectó una nueva IP activa)"
+                )
+            }
+        }
+    }
+
+    private suspend fun tryConnect(profile: SavedServerProfile): Result<Unit> = withContext(Dispatchers.IO) {
+        FtpClientSession(profile).use { session ->
+            session.connect().map { Unit }
         }
     }
 

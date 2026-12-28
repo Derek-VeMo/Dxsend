@@ -53,7 +53,9 @@ data class HostServerConfig(
     val allowAnonymous: Boolean = false,
     val serverName: String = "NubeLocal",
     val preferredMode: FtpMode = FtpMode.PASSIVE,
-    val encoding: FtpEncoding = FtpEncoding.UTF_8
+    val encoding: FtpEncoding = FtpEncoding.UTF_8,
+    val localHostname: String = "nubelocal",
+    val vaultShareEnabled: Boolean = true
 )
 
 data class HostRuntimeState(
@@ -64,7 +66,9 @@ data class HostRuntimeState(
     val logs: List<String> = emptyList(),
     val errorMessage: String? = null,
     val ftpPort: Int = 2121,
-    val httpPort: Int = 8080
+    val httpPort: Int = 8080,
+    val localHostname: String = "nubelocal.local",
+    val mdnsActive: Boolean = false
 )
 
 data class SavedServerProfile(
@@ -78,7 +82,8 @@ data class SavedServerProfile(
     val mode: FtpMode = FtpMode.PASSIVE,
     val encoding: FtpEncoding = FtpEncoding.UTF_8,
     val httpPort: Int? = null,
-    val lastConnectedEpochMs: Long = 0L
+    val lastConnectedEpochMs: Long = 0L,
+    val hostname: String = ""
 ) {
     fun displayTitle(): String = serverName.ifBlank { "$host:$port" }
 }
@@ -98,4 +103,20 @@ data class RemoteEntry(
     val sizeBytes: Long,
     val modifiedLabel: String,
     val mediaType: MediaKind
+)
+
+data class VaultItem(
+    val name: String,
+    val sizeBytes: Long,
+    val lastModifiedMs: Long,
+    val mimeType: String,
+    val mediaKind: MediaKind,
+    val absolutePath: String
+)
+
+data class VaultStorageInfo(
+    val usedBytes: Long,
+    val freeBytes: Long,
+    val totalBytes: Long,
+    val itemCount: Int
 )

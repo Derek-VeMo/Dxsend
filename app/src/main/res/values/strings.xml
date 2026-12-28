@@ -3,8 +3,10 @@
 
     <!-- Navegación -->
     <string name="nav_server">Servidor</string>
+    <string name="nav_vault">Bóveda</string>
     <string name="nav_connect">Redes</string>
     <string name="nav_saved">Guardados</string>
+    <string name="vault_title">Bóveda</string>
 
     <!-- Pantalla Servidor Host -->
     <string name="host_title">Servidor Local</string>

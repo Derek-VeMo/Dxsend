@@ -222,15 +222,18 @@ fun HostScreen(
                     onCopySummary = {
                         val userStr = if (uiState.config.allowAnonymous) "Anónimo" else uiState.config.username
                         val passStr = if (uiState.config.allowAnonymous) "(sin contraseña)" else uiState.config.password
+                        val hostLocal = "${uiState.config.localHostname}.local"
                         val summary = buildString {
                             appendLine("Servidor FTP (${uiState.config.serverName})")
+                            appendLine("Nombre fijo: $hostLocal")
                             appendLine("Servidor (IP): $displayIp")
                             appendLine("Puerto: ${uiState.config.ftpPort}")
                             appendLine("Usuario: $userStr")
                             appendLine("Contraseña: $passStr")
                             appendLine("Modo: ${uiState.config.preferredMode.labelEs}")
                             appendLine("Codificación: ${uiState.config.encoding.charsetName}")
-                            append("Web Streaming: http://$displayIp:${uiState.config.httpPort}")
+                            appendLine("Web (mDNS): http://$hostLocal:${uiState.config.httpPort}")
+                            append("Web (IP): http://$displayIp:${uiState.config.httpPort}")
                         }
                         copyToClipboard(context, "Datos FTP", summary)
                     },
@@ -727,8 +730,17 @@ private fun ConnectionCredentialsCard(
                 modifier = Modifier.padding(vertical = 10.dp)
             )
 
-            // Web HTTP Streaming link
+            // Fixed local hostname & Web HTTP Streaming link
+            val localHostUrl = "http://${cfg.localHostname}.local:${cfg.httpPort}"
             val httpUrl = "http://$displayIp:${cfg.httpPort}"
+            CredentialRow(
+                label = "Nombre fijo local (mDNS)",
+                value = localHostUrl,
+                copyValue = localHostUrl,
+                highlight = true,
+                onCopy = { onCopyValue("Nombre fijo local", localHostUrl) }
+            )
+            Spacer(modifier = Modifier.height(2.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -756,6 +768,11 @@ private fun ConnectionCredentialsCard(
                             style = MaterialTheme.typography.labelMedium,
                             color = ElectricBlue,
                             fontFamily = JetBrainsMonoFontFamily
+                        )
+                        Text(
+                            text = "Si tu router cambia la IP, usa ${cfg.localHostname}.local o reserva una IP fija (DHCP) en los ajustes del router Wi-Fi.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
                         )
                     }
                 }
@@ -1016,6 +1033,7 @@ private fun ServerConfigCard(
     var usernameText by remember(config.username) { mutableStateOf(config.username) }
     var passwordText by remember(config.password) { mutableStateOf(config.password) }
     var serverNameText by remember(config.serverName) { mutableStateOf(config.serverName) }
+    var hostnameText by remember(config.localHostname) { mutableStateOf(config.localHostname) }
     var encodingMenuExpanded by remember { mutableStateOf(false) }
 
     Card(
@@ -1102,6 +1120,21 @@ private fun ServerConfigCard(
                             onUpdateConfig(config.copy(serverName = it))
                         },
                         label = { Text(stringResource(R.string.field_server_name)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = hostnameText,
+                        onValueChange = { raw ->
+                            val clean = raw.lowercase().replace(Regex("""[^a-z0-9-]"""), "").take(32)
+                            hostnameText = clean
+                            if (clean.isNotBlank()) {
+                                onUpdateConfig(config.copy(localHostname = clean))
+                            }
+                        },
+                        label = { Text("Nombre fijo mDNS (.local)") },
+                        supportingText = { Text("Accesible como http://${hostnameText.ifBlank { "nubelocal" }}.local:${config.httpPort}") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )

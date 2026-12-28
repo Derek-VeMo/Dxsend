@@ -1,6 +1,9 @@
 package com.example
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -14,11 +17,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Lan
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.outlined.Bookmarks
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Lan
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -36,9 +40,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -65,11 +71,15 @@ import com.example.ui.theme.GraphiteElevated
 import com.example.ui.theme.NubeLocalTheme
 import com.example.ui.theme.OnAccentInk
 import com.example.ui.theme.TextSecondary
+import com.example.ui.vault.VaultScreen
+import com.example.ui.vault.VaultViewModel
 import com.example.update.UpdateAvailableDialog
 import com.example.update.UpdateViewModel
+import java.io.File
 
 private object Routes {
     const val HOST = "host"
+    const val VAULT = "vault"
     const val CONNECT = "connect"
     const val SAVED = "saved"
     const val BROWSER = "browser"
@@ -98,13 +108,16 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun NubeLocalApp() {
+    val context = LocalContext.current
     val navController = rememberNavController()
     val hostViewModel: HostViewModel = viewModel()
+    val vaultViewModel: VaultViewModel = viewModel()
     val connectViewModel: ConnectViewModel = viewModel()
     val browserViewModel: RemoteBrowserViewModel = viewModel()
     val updateViewModel: UpdateViewModel = viewModel()
 
     val hostUiState by hostViewModel.uiState.collectAsStateWithLifecycle()
+    val vaultUiState by vaultViewModel.uiState.collectAsStateWithLifecycle()
     val connectFormState by connectViewModel.formState.collectAsStateWithLifecycle()
     val savedServers by connectViewModel.savedServers.collectAsStateWithLifecycle()
     val browserUiState by browserViewModel.uiState.collectAsStateWithLifecycle()
@@ -113,8 +126,10 @@ fun NubeLocalApp() {
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                updateViewModel.onAppResumed()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> updateViewModel.onAppResumed()
+                Lifecycle.Event.ON_STOP -> vaultViewModel.lockVault()
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -132,6 +147,13 @@ fun NubeLocalApp() {
                 selectedIcon = Icons.Filled.CloudUpload,
                 unselectedIcon = Icons.Outlined.CloudUpload,
                 testTag = "nav_tab_server"
+            ),
+            TopTabItem(
+                route = Routes.VAULT,
+                labelRes = R.string.nav_vault,
+                selectedIcon = Icons.Filled.Lock,
+                unselectedIcon = Icons.Outlined.Lock,
+                testTag = "nav_tab_vault"
             ),
             TopTabItem(
                 route = Routes.CONNECT,
@@ -152,7 +174,7 @@ fun NubeLocalApp() {
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
-    val showTopLevelNav = currentDestination?.route in setOf(Routes.HOST, Routes.CONNECT, Routes.SAVED)
+    val showTopLevelNav = currentDestination?.route in setOf(Routes.HOST, Routes.VAULT, Routes.CONNECT, Routes.SAVED)
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
@@ -264,6 +286,52 @@ fun NubeLocalApp() {
                         )
                     }
 
+                    composable(Routes.VAULT) {
+                        VaultScreen(
+                            uiState = vaultUiState,
+                            onDigit = vaultViewModel::onDigit,
+                            onBackspace = vaultViewModel::onBackspace,
+                            onClearPin = vaultViewModel::onClearPin,
+                            onCancelChangePin = vaultViewModel::cancelChangePin,
+                            onLockVault = vaultViewModel::lockVault,
+                            onStartChangePin = vaultViewModel::startChangePin,
+                            onShareToggle = vaultViewModel::setVaultShareEnabled,
+                            onSearchChange = vaultViewModel::setSearchQuery,
+                            onImportUris = vaultViewModel::importUris,
+                            onDeleteItem = vaultViewModel::deleteItem,
+                            onRenameItem = vaultViewModel::renameItem,
+                            onExportItem = vaultViewModel::exportItem,
+                            onPlayItem = { item ->
+                                if (item.mediaKind == MediaKind.VIDEO || item.mediaKind == MediaKind.AUDIO) {
+                                    activeVideoTitle = item.name
+                                    activeVideoUrl = Uri.fromFile(File(item.absolutePath)).toString()
+                                    navController.navigate(Routes.PLAYER)
+                                } else {
+                                    runCatching {
+                                        val uri = FileProvider.getUriForFile(
+                                            context,
+                                            "${context.packageName}.fileprovider",
+                                            File(item.absolutePath)
+                                        )
+                                        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                            setDataAndType(uri, item.mimeType)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(viewIntent)
+                                    }.onFailure {
+                                        Toast.makeText(
+                                            context,
+                                            "No hay una app para abrir este tipo de archivo",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            },
+                            onClearFeedback = vaultViewModel::clearFeedback,
+                            modifier = Modifier.statusBarsPadding()
+                        )
+                    }
+
                     composable(Routes.CONNECT) {
                         ConnectScreen(
                             formState = connectFormState,
@@ -292,6 +360,8 @@ fun NubeLocalApp() {
                         SavedServersScreen(
                             servers = savedServers,
                             isConnecting = connectFormState.isConnecting,
+                            statusMessage = connectFormState.statusMessage,
+                            errorMessage = connectFormState.errorMessage,
                             onConnectClick = { profile ->
                                 connectViewModel.connectProfile(profile) { connected ->
                                     browserViewModel.openServer(connected)
@@ -344,7 +414,6 @@ fun NubeLocalApp() {
                                         browserViewModel.openImagePreview(entry)
                                     }
                                     else -> {
-                                        // Stream/open other media via ExoPlayer if audio/video container, or show image if previewable
                                         val url = browserViewModel.buildStreamUrl(entry)
                                         if (url != null) {
                                             activeVideoTitle = entry.name

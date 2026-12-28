@@ -62,9 +62,13 @@ class HostViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onFolderPicked(treeUri: Uri) {
         val ctx = getApplication<Application>()
+        val rwFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         runCatching {
-            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
-            ctx.contentResolver.takePersistableUriPermission(treeUri, flags)
+            ctx.contentResolver.takePersistableUriPermission(treeUri, rwFlags)
+        }.onFailure {
+            runCatching {
+                ctx.contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
         }
         val doc = DocumentFile.fromTreeUri(ctx, treeUri)
         val displayName = doc?.name?.takeIf { it.isNotBlank() } ?: "Carpeta"
@@ -84,7 +88,7 @@ class HostViewModel(application: Application) : AndroidViewModel(application) {
         runCatching {
             ctx.contentResolver.releasePersistableUriPermission(
                 Uri.parse(uriString),
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             )
         }
         viewModelScope.launch {

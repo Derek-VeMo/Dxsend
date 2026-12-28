@@ -1,7 +1,6 @@
 package com.example.server
 
 import android.util.Base64
-import com.example.data.NetworkUtils
 import com.example.model.HostServerConfig
 import com.example.model.MediaKind
 import kotlinx.coroutines.CoroutineScope
@@ -13,6 +12,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -20,10 +22,12 @@ import java.net.Socket
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.util.Locale
 
 class EmbeddedHttpServer(
     private val vfs: SafVirtualFileSystem,
+    private val thumbnailManager: ThumbnailManager,
     private val onLog: (String) -> Unit
 ) {
     private var serverSocket: ServerSocket? = null
@@ -69,7 +73,7 @@ class EmbeddedHttpServer(
 
     private fun handleHttpClient(socket: Socket) {
         try {
-            socket.soTimeout = 60_000
+            socket.soTimeout = 120_000
             val input = BufferedInputStream(socket.getInputStream())
             val out = socket.getOutputStream()
 
@@ -103,15 +107,37 @@ class EmbeddedHttpServer(
             val query = if (qIdx >= 0) parseQuery(rawTarget.substring(qIdx + 1)) else emptyMap()
             val requestedPath = vfs.normalizePath(query["path"] ?: "/")
 
-            when (route) {
-                "/", "/browse" -> sendHtmlBrowser(out, requestedPath, method == "HEAD")
-                "/api/list" -> sendJsonList(out, requestedPath, method == "HEAD")
-                "/watch" -> sendHtmlVideoPlayer(out, requestedPath, method == "HEAD")
-                "/stream" -> sendFileStream(out, requestedPath, headers["range"], method == "HEAD")
+            when {
+                route == "/" || route == "/browse" -> {
+                    val html = WebPortalHtml.browserPage(config.serverName, requestedPath)
+                        .toByteArray(Charsets.UTF_8)
+                    sendBytes(out, 200, "OK", "text/html; charset=utf-8", html, method == "HEAD")
+                }
+
+                route == "/api/list" -> sendJsonList(out, requestedPath, method == "HEAD")
+
+                route == "/api/storage" -> sendStorageInfo(out, method == "HEAD")
+
+                route == "/watch" -> sendHtmlVideoPlayer(out, requestedPath, method == "HEAD")
+
+                route == "/thumb" -> sendThumbnail(out, requestedPath, method == "HEAD")
+
+                route == "/stream" -> sendFileStream(out, requestedPath, headers["range"], method == "HEAD", asAttachment = false)
+
+                route == "/download" -> sendFileStream(out, requestedPath, headers["range"], method == "HEAD", asAttachment = true)
+
+                route == "/api/file" && method == "DELETE" -> handleDeleteFile(out, requestedPath)
+
+                route == "/api/upload" && method == "POST" -> {
+                    val fileName = query["name"] ?: headers["x-file-name"] ?: "archivo_${System.currentTimeMillis()}"
+                    val contentLength = headers["content-length"]?.toLongOrNull() ?: -1L
+                    handleUploadToVault(input, out, fileName, contentLength)
+                }
+
                 else -> sendSimpleText(out, 404, "Not Found", "Recurso no encontrado")
             }
         } catch (_: Exception) {
-            // Ignore abrupt disconnects from media player seeks
+            // Ignore abrupt disconnects from media player seeks or cancelled uploads
         } finally {
             runCatching { socket.close() }
         }
@@ -126,16 +152,19 @@ class EmbeddedHttpServer(
         }.getOrNull() ?: return false
         val sep = decoded.indexOf(':')
         if (sep < 0) return false
-        val u = decoded.substring(0, sep)
-        val p = decoded.substring(sep + 1)
-        return u == config.username && p == config.password
+        val u = decoded.substring(0, sep).toByteArray(Charsets.UTF_8)
+        val p = decoded.substring(sep + 1).toByteArray(Charsets.UTF_8)
+        val userMatch = MessageDigest.isEqual(u, config.username.toByteArray(Charsets.UTF_8))
+        val passMatch = MessageDigest.isEqual(p, config.password.toByteArray(Charsets.UTF_8))
+        return userMatch && passMatch
     }
 
     private fun sendUnauthorized(out: OutputStream) {
         val body = "Autenticacion requerida".toByteArray(Charsets.UTF_8)
+        val safeRealm = config.serverName.replace(Regex("""["\r\n]"""), " ")
         val resp = buildString {
             append("HTTP/1.1 401 Unauthorized\r\n")
-            append("WWW-Authenticate: Basic realm=\"${config.serverName}\"\r\n")
+            append("WWW-Authenticate: Basic realm=\"$safeRealm\"\r\n")
             append("Content-Type: text/plain; charset=utf-8\r\n")
             append("Content-Length: ${body.size}\r\n")
             append("Connection: close\r\n\r\n")
@@ -153,6 +182,17 @@ class EmbeddedHttpServer(
         }
         val arr = JSONArray()
         entries.forEach { e ->
+            val encPath = URLEncoder.encode(e.virtualPath, "UTF-8")
+            val thumbUrl = if (!e.isDirectory && (e.mediaKind == MediaKind.VIDEO || e.mediaKind == MediaKind.IMAGE)) {
+                "/thumb?path=$encPath&v=${e.lastModifiedMs}"
+            } else {
+                ""
+            }
+            val durationMs = if (!e.isDirectory && e.mediaKind == MediaKind.VIDEO) {
+                thumbnailManager.getCachedDurationMs(e.virtualPath, e.lastModifiedMs, e.sizeBytes) ?: 0L
+            } else {
+                0L
+            }
             arr.put(
                 JSONObject().apply {
                     put("name", e.name)
@@ -161,6 +201,10 @@ class EmbeddedHttpServer(
                     put("size", e.sizeBytes)
                     put("modified", e.lastModifiedMs)
                     put("mediaKind", e.mediaKind.name)
+                    put("canDelete", e.canDelete)
+                    put("inVault", e.inVault)
+                    put("thumbUrl", thumbUrl)
+                    put("durationMs", durationMs)
                 }
             )
         }
@@ -168,75 +212,19 @@ class EmbeddedHttpServer(
             put("path", path)
             put("entries", arr)
         }.toString().toByteArray(Charsets.UTF_8)
-
-        val header = buildString {
-            append("HTTP/1.1 200 OK\r\n")
-            append("Content-Type: application/json; charset=utf-8\r\n")
-            append("Content-Length: ${payload.size}\r\n")
-            append("Connection: close\r\n\r\n")
-        }
-        out.write(header.toByteArray(Charsets.ISO_8859_1))
-        if (!headOnly) out.write(payload)
-        out.flush()
+        sendBytes(out, 200, "OK", "application/json; charset=utf-8", payload, headOnly)
     }
 
-    private fun sendHtmlBrowser(out: OutputStream, path: String, headOnly: Boolean) {
-        val entries = vfs.listDirectory(path)
-        if (entries == null) {
-            sendSimpleText(out, 404, "Not Found", "Carpeta no encontrada")
-            return
-        }
-        val parentPath = if (path == "/") null else vfs.normalizePath("..", path)
-        val html = buildString {
-            append("<!DOCTYPE html><html lang=\"es\"><head><meta charset=\"utf-8\">")
-            append("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
-            append("<title>${escapeHtml(config.serverName)} — ${escapeHtml(path)}</title>")
-            append("<style>")
-            append("body{margin:0;background:#000000;color:#FFFFFF;font-family:system-ui,-apple-system,sans-serif;padding:20px;}")
-            append(".wrap{max-width:760px;margin:0 auto;} h1{font-size:20px;color:#FFFFFF;margin:0 0 6px;}")
-            append(".path{font-family:monospace;color:#A3A3A3;font-size:13px;margin-bottom:18px;}")
-            append(".card{background:#0E0E0E;border:1px solid #2E2E2E;border-radius:14px;overflow:hidden;}")
-            append("a.row{display:flex;justify-content:space-between;align-items:center;padding:14px 16px;color:#FFFFFF;text-decoration:none;border-bottom:1px solid #222222;}")
-            append("a.row:hover{background:#171717;} .meta{color:#A3A3A3;font-size:12px;font-family:monospace;}")
-            append(".badge{background:#FFFFFF;color:#000000;padding:3px 8px;border-radius:6px;font-size:11px;font-weight:700;margin-left:8px;}")
-            append("</style></head><body><div class=\"wrap\">")
-            append("<h1>${escapeHtml(config.serverName)}</h1>")
-            append("<div class=\"path\">Ruta: ${escapeHtml(path)}</div><div class=\"card\">")
-            if (parentPath != null) {
-                val encParent = URLEncoder.encode(parentPath, "UTF-8")
-                append("<a class=\"row\" href=\"/browse?path=$encParent\"><span>⬆ .. (Carpeta anterior)</span><span class=\"meta\">DIR</span></a>")
-            }
-            if (entries.isEmpty()) {
-                append("<div style=\"padding:20px;color:#94A3B8;\">Esta carpeta está vacía.</div>")
-            } else {
-                entries.forEach { e ->
-                    val enc = URLEncoder.encode(e.virtualPath, "UTF-8")
-                    if (e.isDirectory) {
-                        append("<a class=\"row\" href=\"/browse?path=$enc\"><span>📁 ${escapeHtml(e.name)}</span><span class=\"meta\">CARPETA</span></a>")
-                    } else if (e.mediaKind == MediaKind.VIDEO) {
-                        append("<a class=\"row\" href=\"/watch?path=$enc\"><span>🎬 ${escapeHtml(e.name)}<span class=\"badge\">VER VÍDEO</span></span><span class=\"meta\">${NetworkUtils.formatFileSize(e.sizeBytes)}</span></a>")
-                    } else {
-                        val icon = when (e.mediaKind) {
-                            MediaKind.IMAGE -> "🖼"
-                            MediaKind.AUDIO -> "🎵"
-                            else -> "📄"
-                        }
-                        append("<a class=\"row\" href=\"/stream?path=$enc\"><span>$icon ${escapeHtml(e.name)}</span><span class=\"meta\">${NetworkUtils.formatFileSize(e.sizeBytes)}</span></a>")
-                    }
-                }
-            }
-            append("</div></div></body></html>")
-        }.toByteArray(Charsets.UTF_8)
-
-        val header = buildString {
-            append("HTTP/1.1 200 OK\r\n")
-            append("Content-Type: text/html; charset=utf-8\r\n")
-            append("Content-Length: ${html.size}\r\n")
-            append("Connection: close\r\n\r\n")
-        }
-        out.write(header.toByteArray(Charsets.ISO_8859_1))
-        if (!headOnly) out.write(html)
-        out.flush()
+    private fun sendStorageInfo(out: OutputStream, headOnly: Boolean) {
+        val info = vfs.getVaultStorageInfo()
+        val json = JSONObject().apply {
+            put("usedBytes", info?.usedBytes ?: 0L)
+            put("freeBytes", info?.freeBytes ?: 0L)
+            put("totalBytes", info?.totalBytes ?: 0L)
+            put("itemCount", info?.itemCount ?: 0)
+            put("vaultShared", config.vaultShareEnabled)
+        }.toString().toByteArray(Charsets.UTF_8)
+        sendBytes(out, 200, "OK", "application/json; charset=utf-8", json, headOnly)
     }
 
     private fun sendHtmlVideoPlayer(out: OutputStream, path: String, headOnly: Boolean) {
@@ -245,40 +233,155 @@ class EmbeddedHttpServer(
             sendSimpleText(out, 404, "Not Found", "Vídeo no encontrado")
             return
         }
-        val enc = URLEncoder.encode(path, "UTF-8")
-        val parentEnc = URLEncoder.encode(vfs.normalizePath("..", path), "UTF-8")
-        val html = """
-            <!DOCTYPE html><html lang="es"><head><meta charset="utf-8">
-            <meta name="viewport" content="width=device-width,initial-scale=1">
-            <title>${escapeHtml(stat.name)}</title>
-            <style>
-            body{margin:0;background:#000000;color:#FFFFFF;font-family:system-ui,sans-serif;display:flex;flex-direction:column;min-height:100vh;}
-            header{padding:14px 20px;background:#0E0E0E;border-bottom:1px solid #2E2E2E;display:flex;justify-content:space-between;align-items:center;}
-            a{color:#FFFFFF;text-decoration:none;font-weight:600;}
-            main{flex:1;display:flex;align-items:center;justify-content:center;padding:16px;}
-            video{width:100%;max-width:960px;max-height:80vh;border-radius:12px;background:#000;}
-            </style></head><body>
-            <header><a href="/browse?path=$parentEnc">← Volver</a><span>${escapeHtml(stat.name)}</span></header>
-            <main><video controls autoplay playsinline src="/stream?path=$enc"></video></main>
-            </body></html>
-        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val parentPath = vfs.normalizePath("..", path)
+        val html = WebPortalHtml.playerPage(config.serverName, stat, parentPath)
+            .toByteArray(Charsets.UTF_8)
+        sendBytes(out, 200, "OK", "text/html; charset=utf-8", html, headOnly)
+    }
 
-        val header = buildString {
+    private fun sendThumbnail(out: OutputStream, path: String, headOnly: Boolean) {
+        val stat = vfs.stat(path)
+        if (stat == null || stat.isDirectory) {
+            sendSimpleText(out, 404, "Not Found", "Miniatura no disponible")
+            return
+        }
+        val thumbFile = thumbnailManager.getOrCreateThumbnail(
+            virtualPath = stat.virtualPath,
+            lastModifiedMs = stat.lastModifiedMs,
+            sizeBytes = stat.sizeBytes,
+            mediaKind = stat.mediaKind,
+            vaultFile = stat.vaultFile,
+            documentUri = stat.documentUri
+        )
+        if (thumbFile == null || !thumbFile.exists()) {
+            sendSimpleText(out, 404, "Not Found", "Miniatura no disponible")
+            return
+        }
+        val size = thumbFile.length()
+        val hdr = buildString {
             append("HTTP/1.1 200 OK\r\n")
-            append("Content-Type: text/html; charset=utf-8\r\n")
-            append("Content-Length: ${html.size}\r\n")
+            append("Content-Type: image/jpeg\r\n")
+            append("Cache-Control: private, max-age=3600\r\n")
+            append("Content-Length: $size\r\n")
             append("Connection: close\r\n\r\n")
         }
-        out.write(header.toByteArray(Charsets.ISO_8859_1))
-        if (!headOnly) out.write(html)
+        out.write(hdr.toByteArray(Charsets.ISO_8859_1))
+        if (!headOnly) {
+            FileInputStream(thumbFile).use { fis ->
+                fis.copyTo(out, bufferSize = 32 * 1024)
+            }
+        }
         out.flush()
+    }
+
+    private fun handleDeleteFile(out: OutputStream, path: String) {
+        val statBefore = vfs.stat(path)
+        val result = vfs.deleteFile(path)
+        val resp = when (result) {
+            DeleteResult.Deleted -> {
+                if (statBefore != null) {
+                    thumbnailManager.invalidate(
+                        statBefore.virtualPath,
+                        statBefore.lastModifiedMs,
+                        statBefore.sizeBytes
+                    )
+                }
+                onLog("Eliminado desde web: $path")
+                200 to JSONObject().put("ok", true).toString()
+            }
+
+            DeleteResult.NotFound -> {
+                404 to JSONObject().put("ok", false).put("error", "Archivo no encontrado").toString()
+            }
+
+            is DeleteResult.Denied -> {
+                403 to JSONObject().put("ok", false).put("error", result.reason).toString()
+            }
+        }
+        sendBytes(
+            out,
+            resp.first,
+            if (resp.first == 200) "OK" else "Error",
+            "application/json; charset=utf-8",
+            resp.second.toByteArray(Charsets.UTF_8),
+            headOnly = false
+        )
+    }
+
+    private fun handleUploadToVault(
+        input: BufferedInputStream,
+        out: OutputStream,
+        rawFileName: String,
+        contentLength: Long
+    ) {
+        if (!config.vaultShareEnabled) {
+            sendBytes(
+                out,
+                403,
+                "Forbidden",
+                "application/json; charset=utf-8",
+                JSONObject().put("ok", false).put("error", "La Bóveda está desactivada en el servidor").toString().toByteArray(Charsets.UTF_8),
+                headOnly = false
+            )
+            return
+        }
+
+        val tempFile: File = vfs.createVaultStagingFile() ?: run {
+            sendSimpleText(out, 500, "Error", "No se pudo preparar la subida")
+            return
+        }
+
+        try {
+            FileOutputStream(tempFile).use { fos ->
+                val buffer = ByteArray(64 * 1024)
+                var remaining = contentLength
+                while (remaining != 0L) {
+                    val toRead = if (contentLength > 0L) {
+                        minOf(buffer.size.toLong(), remaining).toInt()
+                    } else {
+                        buffer.size
+                    }
+                    val read = input.read(buffer, 0, toRead)
+                    if (read <= 0) break
+                    fos.write(buffer, 0, read)
+                    if (contentLength > 0L) remaining -= read
+                }
+                fos.flush()
+            }
+
+            val committed = vfs.commitVaultUpload(tempFile, rawFileName)
+            if (committed.isSuccess) {
+                val item = committed.getOrThrow()
+                onLog("Subido a la Bóveda: ${item.name}")
+                val payload = JSONObject().apply {
+                    put("ok", true)
+                    put("name", item.name)
+                    put("size", item.sizeBytes)
+                    put("path", "/Bóveda/${item.name}")
+                }.toString().toByteArray(Charsets.UTF_8)
+                sendBytes(out, 200, "OK", "application/json; charset=utf-8", payload, headOnly = false)
+            } else {
+                tempFile.delete()
+                val err = JSONObject().put("ok", false)
+                    .put("error", committed.exceptionOrNull()?.message ?: "Error al guardar")
+                    .toString().toByteArray(Charsets.UTF_8)
+                sendBytes(out, 500, "Error", "application/json; charset=utf-8", err, headOnly = false)
+            }
+        } catch (e: Exception) {
+            tempFile.delete()
+            val err = JSONObject().put("ok", false)
+                .put("error", e.message ?: "Error durante la subida")
+                .toString().toByteArray(Charsets.UTF_8)
+            sendBytes(out, 500, "Error", "application/json; charset=utf-8", err, headOnly = false)
+        }
     }
 
     private fun sendFileStream(
         out: OutputStream,
         path: String,
         rangeHeader: String?,
-        headOnly: Boolean
+        headOnly: Boolean,
+        asAttachment: Boolean
     ) {
         val opened = vfs.openSeekableFile(path)
         if (opened == null) {
@@ -288,10 +391,19 @@ class EmbeddedHttpServer(
 
         opened.use { file ->
             val total = file.sizeBytes
+            val safeAsciiName = file.name.replace(Regex("""[^A-Za-z0-9._-]"""), "_")
+            val encodedName = URLEncoder.encode(file.name, "UTF-8").replace("+", "%20")
+            val dispHeader = if (asAttachment) {
+                "Content-Disposition: attachment; filename=\"$safeAsciiName\"; filename*=UTF-8''$encodedName\r\n"
+            } else {
+                ""
+            }
+
             if (total <= 0L) {
                 val hdr = buildString {
                     append("HTTP/1.1 200 OK\r\n")
                     append("Content-Type: ${file.mimeType}\r\n")
+                    append(dispHeader)
                     append("Content-Length: 0\r\n")
                     append("Accept-Ranges: bytes\r\n")
                     append("Connection: close\r\n\r\n")
@@ -337,7 +449,7 @@ class EmbeddedHttpServer(
             val contentLength = (end - start) + 1L
 
             if (start == 0L) {
-                onLog("Streaming HTTP: ${file.name}")
+                onLog(if (asAttachment) "Descarga web: ${file.name}" else "Streaming HTTP: ${file.name}")
             }
 
             val hdr = buildString {
@@ -348,6 +460,7 @@ class EmbeddedHttpServer(
                     append("HTTP/1.1 200 OK\r\n")
                 }
                 append("Content-Type: ${file.mimeType}\r\n")
+                append(dispHeader)
                 append("Accept-Ranges: bytes\r\n")
                 append("Content-Length: $contentLength\r\n")
                 append("Connection: close\r\n\r\n")
@@ -377,17 +490,27 @@ class EmbeddedHttpServer(
         }
     }
 
-    private fun sendSimpleText(out: OutputStream, code: Int, status: String, message: String) {
-        val body = message.toByteArray(Charsets.UTF_8)
+    private fun sendBytes(
+        out: OutputStream,
+        code: Int,
+        status: String,
+        contentType: String,
+        body: ByteArray,
+        headOnly: Boolean
+    ) {
         val hdr = buildString {
             append("HTTP/1.1 $code $status\r\n")
-            append("Content-Type: text/plain; charset=utf-8\r\n")
+            append("Content-Type: $contentType\r\n")
             append("Content-Length: ${body.size}\r\n")
             append("Connection: close\r\n\r\n")
         }
         out.write(hdr.toByteArray(Charsets.ISO_8859_1))
-        out.write(body)
+        if (!headOnly) out.write(body)
         out.flush()
+    }
+
+    private fun sendSimpleText(out: OutputStream, code: Int, status: String, message: String) {
+        sendBytes(out, code, status, "text/plain; charset=utf-8", message.toByteArray(Charsets.UTF_8), false)
     }
 
     private fun readHeaders(input: BufferedInputStream): ByteArray? {
@@ -423,10 +546,4 @@ class EmbeddedHttpServer(
         }
         return map
     }
-
-    private fun escapeHtml(text: String): String = text
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace("\"", "&quot;")
 }

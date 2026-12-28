@@ -349,7 +349,7 @@ fun ConnectScreen(
                             value = formState.host,
                             onValueChange = onHostChange,
                             label = { Text(stringResource(R.string.field_server)) },
-                            placeholder = { Text("192.168.43.1") },
+                            placeholder = { Text("nubelocal.local o 192.168.43.1") },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                             modifier = Modifier
@@ -495,6 +495,22 @@ fun ConnectScreen(
                                         }
                                     )
                                 }
+                            }
+                        }
+
+                        if (formState.statusMessage != null) {
+                            Surface(
+                                color = DeepBlueContainer,
+                                border = BorderStroke(1.dp, BorderHairline),
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = formState.statusMessage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ElectricBlue,
+                                    modifier = Modifier.padding(12.dp)
+                                )
                             }
                         }
 

@@ -59,6 +59,8 @@ import com.example.ui.theme.TextSecondary
 fun SavedServersScreen(
     servers: List<SavedServerProfile>,
     isConnecting: Boolean,
+    statusMessage: String? = null,
+    errorMessage: String? = null,
     onConnectClick: (SavedServerProfile) -> Unit,
     onEditClick: (SavedServerProfile) -> Unit,
     onDeleteClick: (String) -> Unit,
@@ -81,6 +83,42 @@ fun SavedServersScreen(
                     style = MaterialTheme.typography.headlineMedium,
                     modifier = Modifier.padding(bottom = 4.dp)
                 )
+            }
+
+            if (statusMessage != null) {
+                item {
+                    Surface(
+                        color = DeepBlueContainer,
+                        border = BorderStroke(1.dp, BorderHairline),
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = statusMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ElectricBlue,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+            }
+
+            if (errorMessage != null) {
+                item {
+                    Surface(
+                        color = SlateSurface,
+                        border = BorderStroke(1.dp, CoralError.copy(alpha = 0.5f)),
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CoralError,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
             }
 
             if (servers.isEmpty()) {

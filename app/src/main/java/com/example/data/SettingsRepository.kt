@@ -16,6 +16,7 @@ import com.example.model.SavedServerProfile
 import com.example.model.SharedFolder
 import com.example.update.GitHubUpdateManager
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
@@ -34,6 +35,10 @@ class SettingsRepository(private val context: Context) {
         val SERVER_NAME = stringPreferencesKey("host_server_name")
         val PREFERRED_MODE = stringPreferencesKey("host_preferred_mode")
         val ENCODING = stringPreferencesKey("host_encoding")
+        val LOCAL_HOSTNAME = stringPreferencesKey("host_local_hostname")
+        val VAULT_SHARE_ENABLED = booleanPreferencesKey("vault_share_enabled")
+        val VAULT_PIN_HASH = stringPreferencesKey("vault_pin_hash")
+        val VAULT_PIN_SALT = stringPreferencesKey("vault_pin_salt")
         val SHARED_FOLDERS_JSON = stringPreferencesKey("shared_folders_json")
         val SAVED_SERVERS_JSON = stringPreferencesKey("saved_servers_json")
         val GITHUB_REPO = stringPreferencesKey("github_repo_slug")
@@ -52,7 +57,9 @@ class SettingsRepository(private val context: Context) {
             }.getOrDefault(FtpMode.PASSIVE),
             encoding = runCatching {
                 FtpEncoding.valueOf(prefs[Keys.ENCODING] ?: FtpEncoding.UTF_8.name)
-            }.getOrDefault(FtpEncoding.UTF_8)
+            }.getOrDefault(FtpEncoding.UTF_8),
+            localHostname = sanitizeHostname(prefs[Keys.LOCAL_HOSTNAME] ?: "nubelocal"),
+            vaultShareEnabled = prefs[Keys.VAULT_SHARE_ENABLED] ?: true
         )
     }
 
@@ -70,6 +77,36 @@ class SettingsRepository(private val context: Context) {
         if (stored.isNotEmpty()) stored else GitHubUpdateManager.normalizeRepo(BuildConfig.GITHUB_REPO)
     }
 
+    val vaultPinConfiguredFlow: Flow<Boolean> = context.nubeDataStore.data.map { prefs ->
+        !prefs[Keys.VAULT_PIN_HASH].isNullOrBlank() && !prefs[Keys.VAULT_PIN_SALT].isNullOrBlank()
+    }
+
+    val vaultShareEnabledFlow: Flow<Boolean> = context.nubeDataStore.data.map { prefs ->
+        prefs[Keys.VAULT_SHARE_ENABLED] ?: true
+    }
+
+    suspend fun setVaultPin(pin: String) {
+        val salt = VaultPinHasher.generateSalt()
+        val hash = VaultPinHasher.hashPin(pin, salt)
+        context.nubeDataStore.edit { prefs ->
+            prefs[Keys.VAULT_PIN_SALT] = salt
+            prefs[Keys.VAULT_PIN_HASH] = hash
+        }
+    }
+
+    suspend fun verifyVaultPin(pin: String): Boolean {
+        val prefs = context.nubeDataStore.data.first()
+        val hash = prefs[Keys.VAULT_PIN_HASH].orEmpty()
+        val salt = prefs[Keys.VAULT_PIN_SALT].orEmpty()
+        return VaultPinHasher.verifyPin(pin, hash, salt)
+    }
+
+    suspend fun setVaultShareEnabled(enabled: Boolean) {
+        context.nubeDataStore.edit { prefs ->
+            prefs[Keys.VAULT_SHARE_ENABLED] = enabled
+        }
+    }
+
     suspend fun updateHostConfig(config: HostServerConfig) {
         context.nubeDataStore.edit { prefs ->
             prefs[Keys.FTP_PORT] = config.ftpPort.coerceIn(1024, 65535)
@@ -80,6 +117,8 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.SERVER_NAME] = config.serverName.ifBlank { "NubeLocal" }
             prefs[Keys.PREFERRED_MODE] = config.preferredMode.name
             prefs[Keys.ENCODING] = config.encoding.name
+            prefs[Keys.LOCAL_HOSTNAME] = sanitizeHostname(config.localHostname)
+            prefs[Keys.VAULT_SHARE_ENABLED] = config.vaultShareEnabled
         }
     }
 
@@ -89,11 +128,15 @@ class SettingsRepository(private val context: Context) {
                 .filterNot { it.uriString == folder.uriString }
                 .toMutableList()
 
-            // Ensure unique alias
-            var candidateAlias = sanitizeAlias(folder.alias)
+            // Ensure unique alias and avoid colliding with /Bóveda
+            var baseAlias = sanitizeAlias(folder.alias)
+            if (baseAlias.equals(VaultManager.VIRTUAL_FOLDER_NAME, ignoreCase = true)) {
+                baseAlias = "Carpeta_${baseAlias}"
+            }
+            var candidateAlias = baseAlias
             var counter = 2
             while (current.any { it.alias.equals(candidateAlias, ignoreCase = true) }) {
-                candidateAlias = "${sanitizeAlias(folder.alias)}_$counter"
+                candidateAlias = "${baseAlias}_$counter"
                 counter++
             }
 
@@ -115,7 +158,10 @@ class SettingsRepository(private val context: Context) {
             val current = parseSavedServers(prefs[Keys.SAVED_SERVERS_JSON] ?: "[]")
                 .filterNot {
                     it.id == profile.id ||
-                        (it.host.equals(profile.host, ignoreCase = true) && it.port == profile.port)
+                        (it.host.equals(profile.host, ignoreCase = true) && it.port == profile.port) ||
+                        (profile.serverName.isNotBlank() &&
+                            it.serverName.equals(profile.serverName, ignoreCase = true) &&
+                            it.port == profile.port)
                 }
                 .toMutableList()
             current.add(profile.copy(lastConnectedEpochMs = System.currentTimeMillis()))
@@ -139,6 +185,15 @@ class SettingsRepository(private val context: Context) {
     }
 
     fun generatePin(): String = (1000..9999).random(Random).toString()
+
+    fun sanitizeHostname(raw: String): String {
+        val cleaned = raw.trim()
+            .lowercase()
+            .removeSuffix(".local")
+            .replace(Regex("""[^a-z0-9-]"""), "")
+            .trim('-')
+        return cleaned.ifBlank { "nubelocal" }.take(32)
+    }
 
     private fun sanitizeAlias(raw: String): String {
         val cleaned = raw.trim().replace("/", "_").replace("\\", "_")
@@ -201,7 +256,8 @@ class SettingsRepository(private val context: Context) {
                             httpPort = if (obj.has("httpPort") && !obj.isNull("httpPort")) {
                                 obj.getInt("httpPort")
                             } else null,
-                            lastConnectedEpochMs = obj.optLong("lastConnectedEpochMs", 0L)
+                            lastConnectedEpochMs = obj.optLong("lastConnectedEpochMs", 0L),
+                            hostname = obj.optString("hostname", "")
                         )
                     )
                 }
@@ -225,6 +281,7 @@ class SettingsRepository(private val context: Context) {
                     put("encoding", s.encoding.name)
                     if (s.httpPort != null) put("httpPort", s.httpPort)
                     put("lastConnectedEpochMs", s.lastConnectedEpochMs)
+                    if (s.hostname.isNotBlank()) put("hostname", s.hostname)
                 }
             )
         }

@@ -85,6 +85,8 @@ class LocalShareForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var repository: SettingsRepository
     private lateinit var vfs: SafVirtualFileSystem
+    private lateinit var thumbnailManager: ThumbnailManager
+    private lateinit var mdnsResponder: MdnsHostnameResponder
     private lateinit var ftpServer: EmbeddedFtpServer
     private lateinit var httpServer: EmbeddedHttpServer
 
@@ -100,6 +102,11 @@ class LocalShareForegroundService : Service() {
         super.onCreate()
         repository = SettingsRepository(applicationContext)
         vfs = SafVirtualFileSystem(applicationContext)
+        thumbnailManager = ThumbnailManager(applicationContext)
+        mdnsResponder = MdnsHostnameResponder(
+            context = applicationContext,
+            onLog = { msg -> HostServerController.appendLog(msg) }
+        )
         ftpServer = EmbeddedFtpServer(
             vfs = vfs,
             onConnectionCountChanged = { count ->
@@ -109,6 +116,7 @@ class LocalShareForegroundService : Service() {
         )
         httpServer = EmbeddedHttpServer(
             vfs = vfs,
+            thumbnailManager = thumbnailManager,
             onLog = { msg -> HostServerController.appendLog(msg) }
         )
         nsdManager = getSystemService(Context.NSD_SERVICE) as? NsdManager
@@ -141,11 +149,14 @@ class LocalShareForegroundService : Service() {
                 vfs.updateFolders(initialFolders)
 
                 val initialConfig = repository.hostConfigFlow.first()
+                vfs.updateVaultShareEnabled(initialConfig.vaultShareEnabled)
                 ftpServer.start(serviceScope, initialConfig)
                 httpServer.start(serviceScope, initialConfig)
 
                 val addresses = NetworkUtils.getLocalIpv4Addresses()
                 val primaryIp = addresses.firstOrNull()?.ip
+
+                mdnsResponder.start(serviceScope, initialConfig.localHostname, primaryIp)
 
                 HostServerController.updateState {
                     it.copy(
@@ -154,15 +165,17 @@ class LocalShareForegroundService : Service() {
                         addresses = addresses,
                         ftpPort = initialConfig.ftpPort,
                         httpPort = initialConfig.httpPort,
+                        localHostname = "${initialConfig.localHostname}.local",
+                        mdnsActive = mdnsResponder.isActiveResponder,
                         errorMessage = null
                     )
                 }
                 HostServerController.appendLog(
-                    "Servidor activo (${primaryIp ?: "Sin IP"}:${initialConfig.ftpPort})"
+                    "Servidor activo (${primaryIp ?: "Sin IP"}:${initialConfig.ftpPort}) • ${initialConfig.localHostname}.local"
                 )
 
                 updateNotification(
-                    "Activo en ${primaryIp ?: "red local"} • FTP ${initialConfig.ftpPort} / HTTP ${initialConfig.httpPort}"
+                    "Activo en ${initialConfig.localHostname}.local (${primaryIp ?: "red local"})"
                 )
 
                 registerNsdServices(initialConfig)
@@ -195,8 +208,16 @@ class LocalShareForegroundService : Service() {
             var lastFtpPort = HostServerController.state.value.ftpPort
             var lastHttpPort = HostServerController.state.value.httpPort
             repository.hostConfigFlow.collect { cfg ->
+                vfs.updateVaultShareEnabled(cfg.vaultShareEnabled)
                 ftpServer.updateConfig(cfg)
                 httpServer.updateConfig(cfg)
+                mdnsResponder.updateTarget(cfg.localHostname, HostServerController.state.value.primaryIp)
+                HostServerController.updateState {
+                    it.copy(
+                        localHostname = "${cfg.localHostname}.local",
+                        mdnsActive = mdnsResponder.isActiveResponder
+                    )
+                }
                 if (cfg.ftpPort != lastFtpPort || cfg.httpPort != lastHttpPort) {
                     lastFtpPort = cfg.ftpPort
                     lastHttpPort = cfg.httpPort
@@ -228,8 +249,9 @@ class LocalShareForegroundService : Service() {
                 if (newPrimary != prevPrimary) {
                     prevPrimary = newPrimary
                     val cfg = HostServerController.state.value
+                    mdnsResponder.updateTarget(cfg.localHostname.removeSuffix(".local"), newPrimary)
                     updateNotification(
-                        "Activo en ${newPrimary ?: "red local"} • FTP ${cfg.ftpPort} / HTTP ${cfg.httpPort}"
+                        "Activo en ${cfg.localHostname} (${newPrimary ?: "red local"})"
                     )
                 }
             }
@@ -282,6 +304,7 @@ class LocalShareForegroundService : Service() {
         foldersJob?.cancel()
         ipMonitorJob?.cancel()
         unregisterNsdServices()
+        mdnsResponder.stop()
         ftpServer.stop()
         httpServer.stop()
         HostServerController.updateState {
