@@ -111,6 +111,7 @@ fun VaultScreen(
     onImportUris: (List<Uri>, Boolean) -> Unit,
     onDeleteItem: (String) -> Unit,
     onRenameItem: (String, String) -> Unit,
+    onRepairExtensions: () -> Unit,
     onExportItem: (String, Uri) -> Unit,
     onPlayItem: (VaultItem) -> Unit,
     onClearFeedback: () -> Unit,
@@ -152,6 +153,7 @@ fun VaultScreen(
             onImportUris = onImportUris,
             onDeleteItem = onDeleteItem,
             onRenameItem = onRenameItem,
+            onRepairExtensions = onRepairExtensions,
             onExportItem = onExportItem,
             onPlayItem = onPlayItem,
             modifier = modifier
@@ -360,6 +362,7 @@ private fun VaultUnlockedContent(
     onImportUris: (List<Uri>, Boolean) -> Unit,
     onDeleteItem: (String) -> Unit,
     onRenameItem: (String, String) -> Unit,
+    onRepairExtensions: () -> Unit,
     onExportItem: (String, Uri) -> Unit,
     onPlayItem: (VaultItem) -> Unit,
     modifier: Modifier = Modifier
@@ -589,6 +592,42 @@ private fun VaultUnlockedContent(
                 }
             }
 
+            // Repair corrupted/missing extensions banner
+            if (uiState.repairableCount > 0) {
+                item {
+                    Surface(
+                        color = GraphiteElevated,
+                        border = BorderStroke(1.dp, Color.White),
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Detectamos ${uiState.repairableCount} archivo(s) con extensión faltante o incorrecta (por ejemplo, vídeos .mp4).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White
+                            )
+                            Button(
+                                onClick = onRepairExtensions,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color.White,
+                                    contentColor = OnAccentInk
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("vault_repair_extensions_button")
+                            ) {
+                                Text("Reparar extensiones automáticamente")
+                            }
+                        }
+                    }
+                }
+            }
+
             // MX Player Tip Card
             item {
                 Surface(
@@ -745,13 +784,46 @@ private fun VaultUnlockedContent(
             containerColor = GraphiteElevated,
             title = { Text("Renombrar archivo", color = Color.White) },
             text = {
-                OutlinedTextField(
-                    value = renameText,
-                    onValueChange = { renameText = it },
-                    label = { Text("Nuevo nombre") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = renameText,
+                        onValueChange = { renameText = it },
+                        label = { Text("Nuevo nombre (con extensión)") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("vault_rename_input")
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(".mp4", ".mkv", ".webm", ".jpg").forEach { ext ->
+                            Surface(
+                                color = SlateSurface,
+                                border = BorderStroke(1.dp, BorderHairline),
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clickable {
+                                        val base = renameText.trim().let { current ->
+                                            val dot = current.lastIndexOf('.')
+                                            if (dot > 0) current.substring(0, dot) else current
+                                        }
+                                        renameText = "${base.ifBlank { "video" }}$ext"
+                                    }
+                            ) {
+                                Text(
+                                    text = ext,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             },
             confirmButton = {
                 Button(
@@ -759,10 +831,12 @@ private fun VaultUnlockedContent(
                         onRenameItem(target.name, renameText.trim())
                         itemToRename = null
                     },
+                    enabled = renameText.isNotBlank(),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color.White,
                         contentColor = OnAccentInk
-                    )
+                    ),
+                    modifier = Modifier.testTag("vault_rename_save_button")
                 ) {
                     Text("Guardar")
                 }

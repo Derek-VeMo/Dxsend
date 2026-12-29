@@ -128,6 +128,11 @@ class EmbeddedHttpServer(
 
                 route == "/api/file" && method == "DELETE" -> handleDeleteFile(out, requestedPath)
 
+                route == "/api/rename" && method == "POST" -> {
+                    val newName = query["newName"] ?: headers["x-new-name"] ?: ""
+                    handleRenameFile(out, requestedPath, newName)
+                }
+
                 route == "/api/upload" && method == "POST" -> {
                     val fileName = query["name"] ?: headers["x-file-name"] ?: "archivo_${System.currentTimeMillis()}"
                     val contentLength = headers["content-length"]?.toLongOrNull() ?: -1L
@@ -295,6 +300,55 @@ class EmbeddedHttpServer(
             }
 
             is DeleteResult.Denied -> {
+                403 to JSONObject().put("ok", false).put("error", result.reason).toString()
+            }
+        }
+        sendBytes(
+            out,
+            resp.first,
+            if (resp.first == 200) "OK" else "Error",
+            "application/json; charset=utf-8",
+            resp.second.toByteArray(Charsets.UTF_8),
+            headOnly = false
+        )
+    }
+
+    private fun handleRenameFile(out: OutputStream, path: String, newName: String) {
+        if (newName.isBlank()) {
+            sendBytes(
+                out,
+                400,
+                "Bad Request",
+                "application/json; charset=utf-8",
+                JSONObject().put("ok", false).put("error", "El nuevo nombre no puede estar vacío").toString().toByteArray(Charsets.UTF_8),
+                headOnly = false
+            )
+            return
+        }
+        val statBefore = vfs.stat(path)
+        val result = vfs.renameFile(path, newName)
+        val resp = when (result) {
+            is RenameResult.Renamed -> {
+                if (statBefore != null) {
+                    thumbnailManager.invalidate(
+                        statBefore.virtualPath,
+                        statBefore.lastModifiedMs,
+                        statBefore.sizeBytes
+                    )
+                }
+                onLog("Renombrado desde web: $path -> ${result.newName}")
+                200 to JSONObject()
+                    .put("ok", true)
+                    .put("name", result.newName)
+                    .put("path", result.newPath)
+                    .toString()
+            }
+
+            RenameResult.NotFound -> {
+                404 to JSONObject().put("ok", false).put("error", "Archivo no encontrado").toString()
+            }
+
+            is RenameResult.Denied -> {
                 403 to JSONObject().put("ok", false).put("error", result.reason).toString()
             }
         }

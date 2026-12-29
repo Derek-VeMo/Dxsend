@@ -171,6 +171,25 @@ select.ctl:focus{border-color:#fff;}
   </div>
 </div>
 
+<!-- Rename Modal -->
+<div id="renameModal" class="modal-bg">
+  <div class="modal">
+    <h2>Renombrar archivo</h2>
+    <p>Escribe el nuevo nombre incluyendo la extensión (por ejemplo, <strong>.mp4</strong>).</p>
+    <input id="renameInput" type="text" class="search" style="width:100%;margin-top:4px;" placeholder="video.mp4">
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;">
+      <button type="button" class="pill ext-chip" data-ext=".mp4">.mp4</button>
+      <button type="button" class="pill ext-chip" data-ext=".mkv">.mkv</button>
+      <button type="button" class="pill ext-chip" data-ext=".webm">.webm</button>
+      <button type="button" class="pill ext-chip" data-ext=".jpg">.jpg</button>
+    </div>
+    <div class="modal-btns">
+      <button class="btn" id="cancelRenameBtn">Cancelar</button>
+      <button class="btn btn-primary" id="confirmRenameBtn">Guardar</button>
+    </div>
+  </div>
+</div>
+
 <!-- Upload Modal -->
 <div id="uploadModal" class="modal-bg">
   <div class="modal">
@@ -214,6 +233,7 @@ const state = {
   sort: "name",
   search: "",
   deleteTarget: null,
+  renameTarget: null,
   lightboxEntry: null
 };
 
@@ -479,6 +499,12 @@ function render(){
         acts.appendChild(dl);
 
         if(entry.canDelete){
+          const ren = document.createElement("button");
+          ren.className = "btn btn-sm";
+          ren.textContent = "Renombrar";
+          ren.onclick = () => askRename(entry);
+          acts.appendChild(ren);
+
           const del = document.createElement("button");
           del.className = "btn btn-sm";
           del.textContent = "Borrar";
@@ -519,6 +545,12 @@ function render(){
         dl.textContent = "↓ Descargar";
         acts.appendChild(dl);
         if(entry.canDelete){
+          const ren = document.createElement("button");
+          ren.className = "btn btn-sm";
+          ren.textContent = "Renombrar";
+          ren.onclick = () => askRename(entry);
+          acts.appendChild(ren);
+
           const del = document.createElement("button");
           del.className = "btn btn-sm";
           del.textContent = "Borrar";
@@ -574,6 +606,44 @@ $("confirmDeleteBtn").onclick = async () => {
   }finally{
     $("confirmDeleteBtn").disabled = false;
     state.deleteTarget = null;
+  }
+};
+
+// Rename modal
+function askRename(entry){
+  state.renameTarget = entry;
+  $("renameInput").value = entry.name || "";
+  $("renameModal").classList.add("open");
+  setTimeout(() => $("renameInput").focus(), 50);
+}
+document.querySelectorAll(".ext-chip").forEach(btn => {
+  btn.onclick = () => {
+    const ext = btn.dataset.ext;
+    const cur = ($("renameInput").value || "").trim();
+    const dot = cur.lastIndexOf(".");
+    const base = dot > 0 ? cur.substring(0, dot) : cur;
+    $("renameInput").value = (base || "video") + ext;
+  };
+});
+$("cancelRenameBtn").onclick = () => { state.renameTarget = null; $("renameModal").classList.remove("open"); };
+$("confirmRenameBtn").onclick = async () => {
+  const target = state.renameTarget;
+  const newName = ($("renameInput").value || "").trim();
+  if(!target || !newName) return;
+  $("confirmRenameBtn").disabled = true;
+  try{
+    const url = "/api/rename?path=" + encodeURIComponent(target.path) + "&newName=" + encodeURIComponent(newName);
+    const res = await fetch(url, { method: "POST" });
+    const data = await res.json().catch(()=>({ok:false,error:"Error del servidor"}));
+    if(!res.ok || !data.ok) throw new Error(data.error || "No se pudo renombrar");
+    $("renameModal").classList.remove("open");
+    showToast("Renombrado a " + (data.name || newName));
+    loadDir(state.path);
+  }catch(err){
+    showToast(err.message);
+  }finally{
+    $("confirmRenameBtn").disabled = false;
+    state.renameTarget = null;
   }
 };
 

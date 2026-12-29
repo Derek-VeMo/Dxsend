@@ -300,6 +300,7 @@ fun NubeLocalApp() {
                             onImportUris = vaultViewModel::importUris,
                             onDeleteItem = vaultViewModel::deleteItem,
                             onRenameItem = vaultViewModel::renameItem,
+                            onRepairExtensions = vaultViewModel::repairExtensions,
                             onExportItem = vaultViewModel::exportItem,
                             onPlayItem = { item ->
                                 if (item.mediaKind == MediaKind.VIDEO || item.mediaKind == MediaKind.AUDIO) {

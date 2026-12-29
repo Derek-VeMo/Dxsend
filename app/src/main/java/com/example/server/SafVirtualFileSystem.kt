@@ -35,12 +35,19 @@ sealed interface DeleteResult {
     data class Denied(val reason: String) : DeleteResult
 }
 
+sealed interface RenameResult {
+    data class Renamed(val newName: String, val newPath: String) : RenameResult
+    data object NotFound : RenameResult
+    data class Denied(val reason: String) : RenameResult
+}
+
 interface VirtualFileProvider {
     fun normalizePath(rawPath: String, cwd: String = "/"): String
     fun listDirectory(virtualPath: String): List<VirtualFileEntry>?
     fun stat(virtualPath: String): VirtualFileEntry?
     fun openSeekableFile(virtualPath: String): SafVirtualFileSystem.OpenedFile?
     fun deleteFile(virtualPath: String): DeleteResult = DeleteResult.Denied("Operación no disponible")
+    fun renameFile(virtualPath: String, newName: String): RenameResult = RenameResult.Denied("Operación no disponible")
     fun commitVaultUpload(tempFile: File, desiredName: String): Result<VaultItem> =
         Result.failure(UnsupportedOperationException("Subida no disponible"))
     fun createVaultStagingFile(): File? = null
@@ -284,15 +291,16 @@ class SafVirtualFileSystem(
         }
         vaultChildName(norm)?.let { name ->
             if (!vaultShareEnabled) return null
-            val file = vaultManager.getFile(name) ?: return null
+            val item = vaultManager.getItem(name) ?: return null
+            val file = File(item.absolutePath)
             return VirtualFileEntry(
-                name = file.name,
-                virtualPath = "${VaultManager.VIRTUAL_FOLDER_PATH}/${file.name}",
+                name = item.name,
+                virtualPath = "${VaultManager.VIRTUAL_FOLDER_PATH}/${item.name}",
                 isDirectory = false,
-                sizeBytes = file.length(),
-                lastModifiedMs = file.lastModified(),
-                mimeType = NetworkUtils.guessMimeType(file.name),
-                mediaKind = NetworkUtils.detectMediaKind(file.name, false),
+                sizeBytes = item.sizeBytes,
+                lastModifiedMs = item.lastModifiedMs,
+                mimeType = item.mimeType,
+                mediaKind = item.mediaKind,
                 documentUri = null,
                 vaultFile = file,
                 canDelete = true,
@@ -319,16 +327,17 @@ class SafVirtualFileSystem(
         val norm = normalizePath(virtualPath)
         vaultChildName(norm)?.let { name ->
             if (!vaultShareEnabled) return null
-            val file = vaultManager.getFile(name) ?: return null
+            val item = vaultManager.getItem(name) ?: return null
+            val file = File(item.absolutePath)
             val stream = FileInputStream(file)
             val channel = stream.channel
             return OpenedFile(
                 pfd = null,
                 stream = stream,
                 channel = channel,
-                sizeBytes = file.length(),
-                mimeType = NetworkUtils.guessMimeType(file.name),
-                name = file.name
+                sizeBytes = item.sizeBytes,
+                mimeType = item.mimeType,
+                name = item.name
             )
         }
 
@@ -378,6 +387,41 @@ class SafVirtualFileSystem(
             DeleteResult.Denied("Esta carpeta está en modo solo lectura. Quítala y vuelve a añadirla para conceder permiso de borrado.")
         } catch (e: Exception) {
             DeleteResult.Denied(e.message ?: "No se pudo eliminar el archivo")
+        }
+    }
+
+    override fun renameFile(virtualPath: String, newName: String): RenameResult {
+        val norm = normalizePath(virtualPath)
+        vaultChildName(norm)?.let { oldName ->
+            if (!vaultShareEnabled) return RenameResult.Denied("La Bóveda no está compartida actualmente")
+            val res = vaultManager.renameItem(oldName, newName)
+            return if (res.isSuccess) {
+                val item = res.getOrThrow()
+                RenameResult.Renamed(item.name, "${VaultManager.VIRTUAL_FOLDER_PATH}/${item.name}")
+            } else {
+                RenameResult.Denied(res.exceptionOrNull()?.message ?: "No se pudo renombrar")
+            }
+        }
+        if (norm == "/" || isVaultRootPath(norm)) {
+            return RenameResult.Denied("No se puede renombrar la carpeta raíz")
+        }
+        val node = resolveNode(norm) ?: return RenameResult.NotFound
+        if (node.isDirectory) return RenameResult.Denied("Solo se permite renombrar archivos individuales")
+        val cleanNew = vaultManager.sanitizeFileName(newName)
+        return try {
+            val renamedUri = DocumentsContract.renameDocument(context.contentResolver, node.docUri, cleanNew)
+            if (renamedUri != null) {
+                val parent = normalizePath("..", norm)
+                val newPath = if (parent == "/") "/$cleanNew" else "$parent/$cleanNew"
+                pathToUriCache.remove(norm)
+                RenameResult.Renamed(cleanNew, newPath)
+            } else {
+                RenameResult.Denied("El sistema no permitió renombrar este archivo.")
+            }
+        } catch (_: SecurityException) {
+            RenameResult.Denied("Esta carpeta está en modo solo lectura.")
+        } catch (e: Exception) {
+            RenameResult.Denied(e.message ?: "No se pudo renombrar el archivo")
         }
     }
 

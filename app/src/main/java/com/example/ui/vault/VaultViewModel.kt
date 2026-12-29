@@ -35,6 +35,7 @@ data class VaultUiState(
     val pinError: String? = null,
     val vaultShareEnabled: Boolean = true,
     val items: List<VaultItem> = emptyList(),
+    val repairableCount: Int = 0,
     val storageInfo: VaultStorageInfo = VaultStorageInfo(0L, 0L, 0L, 0),
     val searchQuery: String = "",
     val isImporting: Boolean = false,
@@ -287,10 +288,38 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshFiles() {
         viewModelScope.launch {
-            val (items, info) = withContext(Dispatchers.IO) {
-                vaultManager.listItems() to vaultManager.getStorageInfo()
+            val triple = withContext(Dispatchers.IO) {
+                Triple(
+                    vaultManager.listItems(),
+                    vaultManager.getStorageInfo(),
+                    vaultManager.countRepairableItems()
+                )
             }
-            _uiState.update { it.copy(items = items, storageInfo = info) }
+            _uiState.update {
+                it.copy(
+                    items = triple.first,
+                    storageInfo = triple.second,
+                    repairableCount = triple.third
+                )
+            }
+        }
+    }
+
+    fun repairExtensions() {
+        viewModelScope.launch {
+            val fixed = withContext(Dispatchers.IO) {
+                vaultManager.repairExtensions()
+            }
+            refreshFiles()
+            _uiState.update {
+                it.copy(
+                    feedbackMessage = if (fixed > 0) {
+                        "$fixed archivo(s) reparados con su extensión correcta"
+                    } else {
+                        "No se encontraron archivos para reparar"
+                    }
+                )
+            }
         }
     }
 
@@ -352,7 +381,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             refreshFiles()
             _uiState.update {
                 it.copy(
-                    feedbackMessage = if (res.isSuccess) "Nombre actualizado" else res.exceptionOrNull()?.message
+                    feedbackMessage = res.fold(
+                        onSuccess = { item -> "Renombrado a ${item.name}" },
+                        onFailure = { err -> err.message ?: "No se pudo renombrar" }
+                    )
                 )
             }
         }
