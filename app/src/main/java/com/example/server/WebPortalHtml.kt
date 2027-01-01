@@ -757,31 +757,76 @@ loadDir(state.path);
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>$safeTitle — $safeServer</title>
 <style>
-:root{--bg:#000000;--card:#0E0E0E;--elev:#171717;--border:#2E2E2E;--text:#FFFFFF;--muted:#A3A3A3;}
+:root{--bg:#000000;--card:#0E0E0E;--elev:#171717;--border:#2A2A2A;--text:#FFFFFF;--muted:#A3A3A3;}
 *{box-sizing:border-box;}
 body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,sans-serif;min-height:100vh;display:flex;flex-direction:column;}
-header{padding:12px 16px;background:var(--card);border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;}
+header{position:sticky;top:0;z-index:30;padding:10px 16px;background:rgba(10,10,10,0.95);backdrop-filter:blur(10px);border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;}
 .left{display:flex;align-items:center;gap:10px;min-width:0;flex:1;}
 .title{font-weight:700;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-.hdr-btns{display:flex;gap:8px;flex-wrap:wrap;}
-.btn{border:1px solid var(--border);background:#000;color:#fff;border-radius:9px;padding:7px 12px;font-size:12px;font-weight:600;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:5px;}
+.hdr-btns{display:flex;gap:8px;flex-wrap:wrap;align-items:center;}
+.btn{border:1px solid var(--border);background:#000;color:#fff;border-radius:9px;padding:7px 11px;font-size:12px;font-weight:600;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;}
 .btn:hover{background:var(--elev);border-color:#737373;}
-.btn:disabled{opacity:.38;cursor:not-allowed;}
+.btn:disabled{opacity:.36;cursor:not-allowed;}
 .btn-primary{background:#fff;color:#000;border-color:#fff;}
-main{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px;gap:14px;}
-video{width:100%;max-width:1080px;max-height:72vh;border-radius:14px;background:#000;border:1px solid var(--border);outline:none;}
-.controls{width:100%;max-width:1080px;background:var(--card);border:1px solid var(--border);border-radius:14px;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;}
+.btn-primary:hover{background:#e5e5e5;}
+.btn.active{background:#fff;color:#000;border-color:#fff;}
+
+/* YouTube-style theater layout */
+.workspace{flex:1;display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px;padding:16px;max-width:1680px;width:100%;margin:0 auto;align-items:start;}
+.workspace.panel-closed{grid-template-columns:minmax(0,1fr);}
+.stage{display:flex;flex-direction:column;gap:12px;min-width:0;}
+.player-wrap{position:relative;width:100%;background:#000;border:1px solid var(--border);border-radius:14px;overflow:hidden;}
+video{display:block;width:100%;max-height:74vh;background:#000;outline:none;}
+.autoplay-toast{position:absolute;right:14px;bottom:56px;background:rgba(14,14,14,0.95);border:1px solid #fff;border-radius:12px;padding:10px 14px;display:none;align-items:center;gap:10px;z-index:10;max-width:340px;}
+.autoplay-toast.show{display:flex;}
+.autoplay-info{font-size:12px;min-width:0;flex:1;}
+.autoplay-info strong{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.controls{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;}
 .group{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
 .chip{border:1px solid var(--border);background:#000;color:var(--muted);padding:6px 11px;border-radius:999px;font-size:12px;font-weight:700;cursor:pointer;font-family:ui-monospace,monospace;}
 .chip:hover{color:#fff;border-color:#737373;}
 .chip.active{background:#fff;color:#000;border-color:#fff;}
-.hint{font-size:11px;color:var(--muted);text-align:center;font-family:ui-monospace,monospace;}
+.meta-bar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:0 2px;}
+.hint{font-size:11px;color:var(--muted);font-family:ui-monospace,monospace;}
+
+/* Collapsible Up Next Sidebar */
+.sidebar{background:var(--card);border:1px solid var(--border);border-radius:14px;display:flex;flex-direction:column;max-height:calc(100vh - 96px);position:sticky;top:72px;overflow:hidden;}
+.workspace.panel-closed .sidebar{display:none;}
+.sb-head{padding:12px 14px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;}
+.sb-title{font-size:14px;font-weight:700;}
+.sb-sub{font-size:11px;color:var(--muted);font-family:ui-monospace,monospace;margin-top:2px;}
+.sb-head-actions{display:flex;align-items:center;gap:6px;}
+.auto-toggle{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--border);border-radius:999px;padding:4px 9px;font-size:11px;font-weight:700;cursor:pointer;background:#000;color:var(--muted);}
+.auto-toggle.on{background:#fff;color:#000;border-color:#fff;}
+.sb-search{padding:8px 12px;border-bottom:1px solid var(--border);display:none;}
+.sb-search.show{display:block;}
+.sb-search input{width:100%;background:#000;color:#fff;border:1px solid var(--border);border-radius:8px;padding:7px 10px;font-size:12px;outline:none;}
+.sb-search input:focus{border-color:#fff;}
+.sb-list{overflow-y:auto;padding:8px;display:flex;flex-direction:column;gap:8px;flex:1;}
+.sb-empty{padding:24px 12px;text-align:center;color:var(--muted);font-size:12px;}
+.up-item{display:flex;gap:9px;padding:7px;border-radius:10px;border:1px solid transparent;text-decoration:none;color:inherit;cursor:pointer;background:transparent;transition:background .15s,border-color .15s;align-items:flex-start;}
+.up-item:hover{background:var(--elev);border-color:var(--border);}
+.up-item.active{background:rgba(255,255,255,0.10);border-color:#fff;}
+.up-thumb{position:relative;width:112px;aspect-ratio:16/9;background:#000;border:1px solid var(--border);border-radius:7px;overflow:hidden;flex-shrink:0;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:11px;font-family:ui-monospace,monospace;}
+.up-thumb img{width:100%;height:100%;object-fit:cover;display:block;}
+.up-dur{position:absolute;right:4px;bottom:4px;background:rgba(0,0,0,0.85);color:#fff;font-size:10px;font-family:ui-monospace,monospace;padding:1px 5px;border-radius:4px;}
+.up-now{position:absolute;left:4px;top:4px;background:#fff;color:#000;font-size:9px;font-weight:800;font-family:ui-monospace,monospace;padding:1px 5px;border-radius:4px;}
+.up-info{min-width:0;flex:1;display:flex;flex-direction:column;gap:4px;}
+.up-name{font-size:12px;font-weight:600;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;}
+.up-meta{font-size:11px;color:var(--muted);font-family:ui-monospace,monospace;}
+
 .modal-bg{position:fixed;inset:0;background:rgba(0,0,0,0.82);display:none;align-items:center;justify-content:center;padding:18px;z-index:50;}
 .modal-bg.open{display:flex;}
 .modal{background:var(--card);border:1px solid var(--border);border-radius:16px;max-width:420px;width:100%;padding:20px;}
 .modal h2{margin:0 0 8px;font-size:17px;}
 .modal p{margin:0 0 16px;font-size:13px;color:var(--muted);}
 .modal-btns{display:flex;gap:8px;justify-content:flex-end;}
+
+@media (max-width:960px){
+  .workspace{grid-template-columns:minmax(0,1fr);padding:12px;}
+  .sidebar{position:static;max-height:460px;}
+  video{max-height:56vh;}
+}
 </style>
 </head>
 <body>
@@ -793,31 +838,68 @@ video{width:100%;max-width:1080px;max-height:72vh;border-radius:14px;background:
   <div class="hdr-btns">
     <button class="btn" id="prevBtn" disabled>⟨ Anterior</button>
     <button class="btn" id="nextBtn" disabled>Siguiente ⟩</button>
+    <button class="btn" id="togglePanelBtn" title="Mostrar u ocultar lista (L)">☰ Lista</button>
     <a class="btn btn-primary" href="/download?path=$encPath" download>↓ Descargar</a>
     <button class="btn" id="deleteBtn">Borrar</button>
   </div>
 </header>
-<main>
-  <video id="player" controls autoplay playsinline src="/stream?path=$encPath"></video>
-  <div class="controls">
-    <div class="group">
-      <button class="chip" onclick="skip(-30)">-30s</button>
-      <button class="chip" onclick="skip(-10)">-10s</button>
-      <button class="chip" onclick="skip(10)">+10s</button>
-      <button class="chip" onclick="skip(30)">+30s</button>
+
+<div class="workspace" id="workspace">
+  <section class="stage">
+    <div class="player-wrap">
+      <video id="player" controls autoplay playsinline src="/stream?path=$encPath"></video>
+      <div class="autoplay-toast" id="autoplayToast">
+        <div class="autoplay-info">
+          <span style="color:var(--muted);font-size:11px;">Siguiente en <span id="autoCountdown">3</span>s…</span>
+          <strong id="autoNextName"></strong>
+        </div>
+        <button class="btn" id="cancelAutoBtn" style="padding:5px 9px;">Cancelar</button>
+      </div>
     </div>
-    <div class="group" id="speedGroup">
-      <button class="chip" data-speed="0.5">0.5×</button>
-      <button class="chip" data-speed="0.75">0.75×</button>
-      <button class="chip active" data-speed="1">1×</button>
-      <button class="chip" data-speed="1.25">1.25×</button>
-      <button class="chip" data-speed="1.5">1.5×</button>
-      <button class="chip" data-speed="2">2×</button>
-      <button class="chip" onclick="toggleFs()">⛶</button>
+
+    <div class="controls">
+      <div class="group">
+        <button class="chip" onclick="skip(-30)">-30s</button>
+        <button class="chip" onclick="skip(-10)">-10s</button>
+        <button class="chip" onclick="skip(10)">+10s</button>
+        <button class="chip" onclick="skip(30)">+30s</button>
+      </div>
+      <div class="group" id="speedGroup">
+        <button class="chip" data-speed="0.5">0.5×</button>
+        <button class="chip" data-speed="0.75">0.75×</button>
+        <button class="chip active" data-speed="1">1×</button>
+        <button class="chip" data-speed="1.25">1.25×</button>
+        <button class="chip" data-speed="1.5">1.5×</button>
+        <button class="chip" data-speed="2">2×</button>
+        <button class="chip" onclick="toggleFs()" title="Pantalla completa (F)">⛶</button>
+      </div>
     </div>
-  </div>
-  <div class="hint">Atajos: Espacio reproducir/pausa • ←/→ saltar 10s • F pantalla completa</div>
-</main>
+
+    <div class="meta-bar">
+      <span class="hint" id="queuePos"></span>
+      <span class="hint">Espacio pausa • ←/→ ±10s • N/P vídeo • L lista • F completa</span>
+    </div>
+  </section>
+
+  <aside class="sidebar" id="sidebar">
+    <div class="sb-head">
+      <div>
+        <div class="sb-title">A continuación</div>
+        <div class="sb-sub" id="sbCount">Cargando lista…</div>
+      </div>
+      <div class="sb-head-actions">
+        <button class="auto-toggle" id="autoplayBtn" title="Reproducir automáticamente el siguiente vídeo">Auto</button>
+        <button class="btn" id="closePanelBtn" style="padding:4px 8px;" title="Ocultar panel">×</button>
+      </div>
+    </div>
+    <div class="sb-search" id="sbSearchWrap">
+      <input id="sbSearchInput" type="text" placeholder="Filtrar en esta lista…">
+    </div>
+    <div class="sb-list" id="sbList">
+      <div class="sb-empty">Cargando vídeos…</div>
+    </div>
+  </aside>
+</div>
 
 <div id="deleteModal" class="modal-bg">
   <div class="modal">
@@ -832,16 +914,96 @@ video{width:100%;max-width:1080px;max-height:72vh;border-radius:14px;background:
 
 <script>
 const video = document.getElementById("player");
+const workspace = document.getElementById("workspace");
+const togglePanelBtn = document.getElementById("togglePanelBtn");
 const currentPath = "$safePathJs";
 const parentPath = "$safeParentJs";
 const canDelete = $canDelJs;
 if(!canDelete) document.getElementById("deleteBtn").style.display = "none";
+
+let playlist = [];
+let currentIndex = -1;
+let panelFilter = "";
+let autoplayTimer = null;
+let autoplayEnabled = localStorage.getItem("nl_autoplay") !== "0";
+
+const storedPanel = localStorage.getItem("nl_upnext_open");
+let panelOpen = storedPanel !== null ? storedPanel === "1" : (window.innerWidth > 960);
+
+function applyPanelState(){
+  workspace.classList.toggle("panel-closed", !panelOpen);
+  togglePanelBtn.classList.toggle("active", panelOpen);
+  localStorage.setItem("nl_upnext_open", panelOpen ? "1" : "0");
+}
+applyPanelState();
+
+function togglePanel(){ panelOpen = !panelOpen; applyPanelState(); }
+togglePanelBtn.onclick = togglePanel;
+document.getElementById("closePanelBtn").onclick = () => { panelOpen = false; applyPanelState(); };
+
+const autoplayBtn = document.getElementById("autoplayBtn");
+function applyAutoplayState(){
+  autoplayBtn.classList.toggle("on", autoplayEnabled);
+  autoplayBtn.textContent = autoplayEnabled ? "Auto: ON" : "Auto: OFF";
+  localStorage.setItem("nl_autoplay", autoplayEnabled ? "1" : "0");
+}
+applyAutoplayState();
+autoplayBtn.onclick = () => { autoplayEnabled = !autoplayEnabled; applyAutoplayState(); cancelAutoAdvance(); };
+
+function fmtSize(b){
+  if(b == null || b < 0) return "";
+  if(b < 1024) return b + " B";
+  const kb = b / 1024;
+  if(kb < 1024) return kb.toFixed(1) + " KB";
+  const mb = kb / 1024;
+  if(mb < 1024) return mb.toFixed(1) + " MB";
+  return (mb / 1024).toFixed(2) + " GB";
+}
+
+function fmtDur(ms){
+  if(!ms || ms <= 0) return "";
+  const totalSec = Math.floor(ms / 1000);
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  return h > 0 ? h + ":" + String(m).padStart(2,"0") + ":" + String(s).padStart(2,"0") : m + ":" + String(s).padStart(2,"0");
+}
 
 function skip(sec){ video.currentTime = Math.max(0, Math.min(video.duration || 1e9, video.currentTime + sec)); }
 function toggleFs(){
   if(document.fullscreenElement) document.exitFullscreen();
   else if(video.requestFullscreen) video.requestFullscreen();
 }
+
+function goToVideo(path){
+  cancelAutoAdvance();
+  window.location.href = "/watch?path=" + encodeURIComponent(path);
+}
+
+function cancelAutoAdvance(){
+  if(autoplayTimer){ clearInterval(autoplayTimer); autoplayTimer = null; }
+  document.getElementById("autoplayToast").classList.remove("show");
+}
+document.getElementById("cancelAutoBtn").onclick = cancelAutoAdvance;
+
+video.onended = () => {
+  if(!autoplayEnabled) return;
+  if(currentIndex >= 0 && currentIndex < playlist.length - 1){
+    const nextItem = playlist[currentIndex + 1];
+    let left = 3;
+    document.getElementById("autoNextName").textContent = nextItem.name;
+    document.getElementById("autoCountdown").textContent = String(left);
+    document.getElementById("autoplayToast").classList.add("show");
+    autoplayTimer = setInterval(() => {
+      left--;
+      if(left <= 0){
+        goToVideo(nextItem.path);
+      } else {
+        document.getElementById("autoCountdown").textContent = String(left);
+      }
+    }, 1000);
+  }
+};
 
 document.querySelectorAll("#speedGroup [data-speed]").forEach(btn => {
   btn.onclick = () => {
@@ -869,26 +1031,119 @@ document.addEventListener("keydown", (e) => {
   else if(e.code === "ArrowRight"){ e.preventDefault(); skip(10); }
   else if(e.code === "ArrowLeft"){ e.preventDefault(); skip(-10); }
   else if(e.key === "f" || e.key === "F"){ toggleFs(); }
+  else if(e.key === "l" || e.key === "L"){ togglePanel(); }
+  else if((e.key === "n" || e.key === "N") && currentIndex >= 0 && currentIndex < playlist.length - 1){ goToVideo(playlist[currentIndex + 1].path); }
+  else if((e.key === "p" || e.key === "P") && currentIndex > 0){ goToVideo(playlist[currentIndex - 1].path); }
 });
+
+document.getElementById("sbSearchInput").oninput = (e) => {
+  panelFilter = (e.target.value || "").trim().toLowerCase();
+  renderSidebar();
+};
+
+function renderSidebar(){
+  const listEl = document.getElementById("sbList");
+  listEl.innerHTML = "";
+  const filtered = panelFilter
+    ? playlist.filter(v => (v.name || "").toLowerCase().includes(panelFilter))
+    : playlist;
+
+  if(!filtered.length){
+    const empty = document.createElement("div");
+    empty.className = "sb-empty";
+    empty.textContent = panelFilter ? "Sin coincidencias" : "No hay más vídeos en esta carpeta";
+    listEl.appendChild(empty);
+    return;
+  }
+
+  let activeEl = null;
+  filtered.forEach(item => {
+    const isActive = item.path === currentPath;
+    const link = document.createElement("a");
+    link.className = "up-item" + (isActive ? " active" : "");
+    link.href = "/watch?path=" + encodeURIComponent(item.path);
+
+    const thumb = document.createElement("div");
+    thumb.className = "up-thumb";
+    if(item.thumbUrl){
+      const img = document.createElement("img");
+      img.src = item.thumbUrl;
+      img.loading = "lazy";
+      img.alt = "";
+      img.onerror = () => { img.remove(); thumb.textContent = "VID"; };
+      thumb.appendChild(img);
+    } else {
+      thumb.textContent = "VID";
+    }
+    if(isActive){
+      const badge = document.createElement("span");
+      badge.className = "up-now";
+      badge.textContent = "AHORA";
+      thumb.appendChild(badge);
+    }
+    if(item.durationMs > 0){
+      const dur = document.createElement("span");
+      dur.className = "up-dur";
+      dur.textContent = fmtDur(item.durationMs);
+      thumb.appendChild(dur);
+    }
+
+    const info = document.createElement("div");
+    info.className = "up-info";
+    const nm = document.createElement("div");
+    nm.className = "up-name";
+    nm.textContent = item.name;
+    const mt = document.createElement("div");
+    mt.className = "up-meta";
+    mt.textContent = fmtSize(item.size);
+    info.append(nm, mt);
+
+    link.append(thumb, info);
+    listEl.appendChild(link);
+    if(isActive) activeEl = link;
+  });
+
+  if(activeEl && !panelFilter){
+    setTimeout(() => { activeEl.scrollIntoView({ block: "nearest" }); }, 60);
+  }
+}
 
 (async function loadSiblings(){
   try{
     const res = await fetch("/api/list?path=" + encodeURIComponent(parentPath));
     if(!res.ok) return;
     const data = await res.json();
-    const videos = (data.entries || []).filter(e => !e.isDirectory && e.mediaKind === "VIDEO");
-    const idx = videos.findIndex(v => v.path === currentPath);
-    if(idx > 0){
+    playlist = (data.entries || []).filter(e => !e.isDirectory && e.mediaKind === "VIDEO");
+    currentIndex = playlist.findIndex(v => v.path === currentPath);
+
+    const sbCount = document.getElementById("sbCount");
+    const queuePos = document.getElementById("queuePos");
+    if(playlist.length > 0 && currentIndex >= 0){
+      const posTxt = (currentIndex + 1) + " / " + playlist.length + " vídeos";
+      sbCount.textContent = posTxt;
+      queuePos.textContent = "En reproducción: " + posTxt;
+    } else {
+      sbCount.textContent = playlist.length + " vídeo(s)";
+    }
+
+    if(playlist.length > 4){
+      document.getElementById("sbSearchWrap").classList.add("show");
+    }
+
+    if(currentIndex > 0){
       const prev = document.getElementById("prevBtn");
       prev.disabled = false;
-      prev.onclick = () => window.location.href = "/watch?path=" + encodeURIComponent(videos[idx-1].path);
+      prev.onclick = () => goToVideo(playlist[currentIndex - 1].path);
     }
-    if(idx >= 0 && idx < videos.length - 1){
+    if(currentIndex >= 0 && currentIndex < playlist.length - 1){
       const next = document.getElementById("nextBtn");
       next.disabled = false;
-      next.onclick = () => window.location.href = "/watch?path=" + encodeURIComponent(videos[idx+1].path);
+      next.onclick = () => goToVideo(playlist[currentIndex + 1].path);
     }
-  }catch(_){}
+    renderSidebar();
+  }catch(_){
+    document.getElementById("sbCount").textContent = "No disponible";
+  }
 })();
 </script>
 </body>

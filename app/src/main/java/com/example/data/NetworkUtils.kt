@@ -126,7 +126,7 @@ object NetworkUtils {
 
     fun generateQrCodeBitmap(content: String, sizePx: Int = 512): ImageBitmap? {
         return runCatching {
-            val hints = mapOf(EncodeHintType.MARGIN to 1)
+            val hints = mapOf(EncodeHintType.MARGIN to 2)
             val bitMatrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
             val width = bitMatrix.width
             val height = bitMatrix.height

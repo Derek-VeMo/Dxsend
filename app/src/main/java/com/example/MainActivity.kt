@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -63,6 +64,7 @@ import com.example.ui.connect.ConnectScreen
 import com.example.ui.connect.ConnectViewModel
 import com.example.ui.host.HostScreen
 import com.example.ui.host.HostViewModel
+import com.example.ui.player.PlayerQueueItem
 import com.example.ui.player.VideoPlayerScreen
 import com.example.ui.saved.SavedServersScreen
 import com.example.ui.theme.CharcoalAbysmal
@@ -138,6 +140,8 @@ fun NubeLocalApp() {
 
     var activeVideoTitle by remember { mutableStateOf("") }
     var activeVideoUrl by remember { mutableStateOf("") }
+    var activePlaylist by remember { mutableStateOf<List<PlayerQueueItem>>(emptyList()) }
+    var activePlaylistIndex by remember { mutableIntStateOf(0) }
 
     val topTabs = remember {
         listOf(
@@ -304,6 +308,18 @@ fun NubeLocalApp() {
                             onExportItem = vaultViewModel::exportItem,
                             onPlayItem = { item ->
                                 if (item.mediaKind == MediaKind.VIDEO || item.mediaKind == MediaKind.AUDIO) {
+                                    val playable = vaultUiState.filteredItems.filter {
+                                        it.mediaKind == MediaKind.VIDEO || it.mediaKind == MediaKind.AUDIO
+                                    }
+                                    activePlaylist = playable.map { v ->
+                                        PlayerQueueItem(
+                                            title = v.name,
+                                            streamUrl = Uri.fromFile(File(v.absolutePath)).toString(),
+                                            subtitle = com.example.data.NetworkUtils.formatFileSize(v.sizeBytes)
+                                        )
+                                    }
+                                    val idx = playable.indexOfFirst { it.name == item.name }.coerceAtLeast(0)
+                                    activePlaylistIndex = idx
                                     activeVideoTitle = item.name
                                     activeVideoUrl = Uri.fromFile(File(item.absolutePath)).toString()
                                     navController.navigate(Routes.PLAYER)
@@ -404,8 +420,21 @@ fun NubeLocalApp() {
                                 when {
                                     entry.isDirectory -> browserViewModel.navigateToFolder(entry.fullPath)
                                     entry.mediaType == MediaKind.VIDEO || entry.mediaType == MediaKind.AUDIO -> {
+                                        val playable = filtered.filter {
+                                            !it.isDirectory && (it.mediaType == MediaKind.VIDEO || it.mediaType == MediaKind.AUDIO)
+                                        }
+                                        val queue = playable.mapNotNull { candidate ->
+                                            val candidateUrl = browserViewModel.buildStreamUrl(candidate) ?: return@mapNotNull null
+                                            candidate to PlayerQueueItem(
+                                                title = candidate.name,
+                                                streamUrl = candidateUrl,
+                                                subtitle = com.example.data.NetworkUtils.formatFileSize(candidate.sizeBytes)
+                                            )
+                                        }
                                         val url = browserViewModel.buildStreamUrl(entry)
                                         if (url != null) {
+                                            activePlaylist = queue.map { it.second }
+                                            activePlaylistIndex = queue.indexOfFirst { it.first.fullPath == entry.fullPath }.coerceAtLeast(0)
                                             activeVideoTitle = entry.name
                                             activeVideoUrl = url
                                             navController.navigate(Routes.PLAYER)
@@ -417,6 +446,14 @@ fun NubeLocalApp() {
                                     else -> {
                                         val url = browserViewModel.buildStreamUrl(entry)
                                         if (url != null) {
+                                            activePlaylist = listOf(
+                                                PlayerQueueItem(
+                                                    title = entry.name,
+                                                    streamUrl = url,
+                                                    subtitle = com.example.data.NetworkUtils.formatFileSize(entry.sizeBytes)
+                                                )
+                                            )
+                                            activePlaylistIndex = 0
                                             activeVideoTitle = entry.name
                                             activeVideoUrl = url
                                             navController.navigate(Routes.PLAYER)
@@ -432,6 +469,8 @@ fun NubeLocalApp() {
                         VideoPlayerScreen(
                             title = activeVideoTitle,
                             streamUrl = activeVideoUrl,
+                            playlist = activePlaylist,
+                            initialIndex = activePlaylistIndex,
                             onBack = { navController.popBackStack() }
                         )
                     }

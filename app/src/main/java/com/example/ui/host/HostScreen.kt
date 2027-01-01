@@ -6,9 +6,11 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
+import java.net.URLEncoder
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -45,6 +47,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Http
+import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
@@ -305,12 +308,25 @@ fun HostScreen(
 
     if (showQrDialog) {
         val cfg = uiState.config
-        val ftpUri = if (cfg.allowAnonymous) {
-            "ftp://$displayIp:${cfg.ftpPort}/"
-        } else {
-            "ftp://${cfg.username}:${cfg.password}@$displayIp:${cfg.ftpPort}/"
+        var qrModeIsWeb by remember { mutableStateOf(true) }
+        var useMdnsHost by remember { mutableStateOf(false) }
+
+        val localHost = "${cfg.localHostname}.local"
+        val targetHost = if (useMdnsHost) localHost else displayIp
+        val webUrl = "http://$targetHost:${cfg.httpPort}/"
+        val encodedUser = remember(cfg.username) {
+            URLEncoder.encode(cfg.username, "UTF-8").replace("+", "%20")
         }
-        val qrBitmap = remember(ftpUri) { NetworkUtils.generateQrCodeBitmap(ftpUri, 560) }
+        val encodedPass = remember(cfg.password) {
+            URLEncoder.encode(cfg.password, "UTF-8").replace("+", "%20")
+        }
+        val ftpUri = if (cfg.allowAnonymous) {
+            "ftp://$targetHost:${cfg.ftpPort}/"
+        } else {
+            "ftp://$encodedUser:$encodedPass@$targetHost:${cfg.ftpPort}/"
+        }
+        val activeQrText = if (qrModeIsWeb) webUrl else ftpUri
+        val qrBitmap = remember(activeQrText) { NetworkUtils.generateQrCodeBitmap(activeQrText, 640) }
 
         AlertDialog(
             onDismissRequest = { showQrDialog = false },
@@ -318,46 +334,234 @@ fun HostScreen(
             title = {
                 Text(
                     text = "Código QR de acceso",
-                    style = MaterialTheme.typography.titleLarge
+                    style = MaterialTheme.typography.titleLarge,
+                    color = Color.White
                 )
             },
             text = {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                    // Web / FTP mode toggle
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            color = if (qrModeIsWeb) Color.White else SlateSurface,
+                            border = BorderStroke(1.dp, if (qrModeIsWeb) Color.White else BorderHairline),
+                            shape = RoundedCornerShape(10.dp),
+                            onClick = { qrModeIsWeb = true },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("qr_mode_web_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "Web",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (qrModeIsWeb) OnAccentInk else Color.White
+                                )
+                            }
+                        }
+                        Surface(
+                            color = if (!qrModeIsWeb) Color.White else SlateSurface,
+                            border = BorderStroke(1.dp, if (!qrModeIsWeb) Color.White else BorderHairline),
+                            shape = RoundedCornerShape(10.dp),
+                            onClick = { qrModeIsWeb = false },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("qr_mode_ftp_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "FTP",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (!qrModeIsWeb) OnAccentInk else Color.White
+                                )
+                            }
+                        }
+                    }
+
+                    // IP / mDNS hostname toggle
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            color = if (!useMdnsHost) Color.White else SlateSurface,
+                            border = BorderStroke(1.dp, BorderHairline),
+                            shape = RoundedCornerShape(8.dp),
+                            onClick = { useMdnsHost = false },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("qr_host_ip_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = displayIp,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    color = if (!useMdnsHost) OnAccentInk else TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 6.dp)
+                                )
+                            }
+                        }
+                        Surface(
+                            color = if (useMdnsHost) Color.White else SlateSurface,
+                            border = BorderStroke(1.dp, BorderHairline),
+                            shape = RoundedCornerShape(8.dp),
+                            onClick = { useMdnsHost = true },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("qr_host_mdns_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = localHost,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    color = if (useMdnsHost) OnAccentInk else TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 6.dp)
+                                )
+                            }
+                        }
+                    }
+
                     if (qrBitmap != null) {
                         Surface(
                             color = Color.White,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.padding(vertical = 8.dp)
+                            shape = RoundedCornerShape(14.dp)
                         ) {
                             Image(
                                 bitmap = qrBitmap,
-                                contentDescription = "Código QR FTP",
+                                contentDescription = if (qrModeIsWeb) "Código QR Web" else "Código QR FTP",
                                 modifier = Modifier
-                                    .size(210.dp)
-                                    .padding(12.dp)
+                                    .size(216.dp)
+                                    .padding(14.dp)
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
+
                     Text(
-                        text = ftpUri,
+                        text = activeQrText,
                         style = MaterialTheme.typography.labelMedium,
-                        color = ElectricBlue
+                        fontFamily = JetBrainsMonoFontFamily,
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Web: http://$displayIp:${cfg.httpPort}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextSecondary
-                    )
+
+                    if (qrModeIsWeb && !cfg.allowAnonymous) {
+                        Surface(
+                            color = SlateSurface,
+                            border = BorderStroke(1.dp, BorderHairline),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "Si el navegador pide acceso:",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary
+                                )
+                                Text(
+                                    text = "Usuario: ${cfg.username}  •  Clave: ${cfg.password}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+
+                    if (!hasLiveIp && !useMdnsHost) {
+                        Text(
+                            text = "Enciende el servidor o conéctate a Wi-Fi/Hotspot para obtener tu IP real.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                copyToClipboard(
+                                    context,
+                                    if (qrModeIsWeb) "URL Web" else "URL FTP",
+                                    activeQrText
+                                )
+                            },
+                            border = BorderStroke(1.dp, BorderHairline),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("qr_copy_url_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ContentCopy,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Copiar", color = Color.White, maxLines = 1)
+                        }
+
+                        if (qrModeIsWeb) {
+                            Button(
+                                onClick = {
+                                    runCatching {
+                                        val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(webUrl))
+                                        context.startActivity(browserIntent)
+                                    }.onFailure {
+                                        Toast.makeText(
+                                            context,
+                                            "No se encontró un navegador para abrir la URL",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color.White,
+                                    contentColor = OnAccentInk
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("qr_open_web_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.OpenInBrowser,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Abrir web", maxLines = 1)
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = { showQrDialog = false }) {
-                    Text(stringResource(R.string.action_close))
+                    Text(stringResource(R.string.action_close), color = TextSecondary)
                 }
             }
         )
